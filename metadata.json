@@ -1,0 +1,6 @@
+{
+  "name": "CrateFlow",
+  "description": "純前端 Local-First Spotify 動態曲庫分析、多條件交集篩選與自訂佇列連播播放器。",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
