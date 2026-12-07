@@ -50,6 +50,7 @@ export interface AiUsageMeta {
   totalTokens: number;
   searchQueries?: string[];
   usedGoogleSearch?: boolean;
+  searchFallbackReason?: string;
 }
 
 export interface DailyGeminiUsage {
@@ -434,7 +435,81 @@ export async function discoverNewTracksWithAI(params: {
 }
 
 /**
+ * Runs a pure natural-language Google Search grounded query (without JSON constraints that suppress tool use).
+ */
+async function runGroundedWebResearch(
+  apiKey: string,
+  preferredModel: string,
+  queryPrompt: string
+): Promise<{
+  text: string;
+  modelUsed: string;
+  searchQueries: string[];
+  sourceTitles: string[];
+  usedGoogleSearch: boolean;
+  fallbackReason?: string;
+  tokens: { prompt: number; output: number; total: number };
+}> {
+  const key = apiKey.trim();
+  const model =
+    preferredModel && preferredModel !== 'auto' ? preferredModel : 'gemini-3.5-flash-lite';
+
+  const res = await fetch(
+    `${GEMINI_API_BASE}/${model}:generateContent?key=${encodeURIComponent(key)}`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        contents: [{ role: 'user', parts: [{ text: queryPrompt }] }],
+        tools: [{ google_search: {} }],
+        generationConfig: { temperature: 0.2 },
+      }),
+    }
+  );
+
+  if (!res.ok) {
+    return {
+      text: '',
+      modelUsed: model,
+      searchQueries: [],
+      sourceTitles: [],
+      usedGoogleSearch: false,
+      fallbackReason: `Google 搜尋端點回傳 HTTP ${res.status}`,
+      tokens: { prompt: 0, output: 0, total: 0 },
+    };
+  }
+
+  const payload = await res.json().catch(() => ({}));
+  const parts: { text?: string }[] = payload?.candidates?.[0]?.content?.parts || [];
+  const text = parts.map((p) => p.text || '').join('\n').trim();
+  const groundingMeta = payload?.candidates?.[0]?.groundingMetadata;
+  const searchQueries: string[] = Array.isArray(groundingMeta?.webSearchQueries)
+    ? groundingMeta.webSearchQueries.filter((q: unknown): q is string => typeof q === 'string')
+    : [];
+  const sourceTitles: string[] = Array.isArray(groundingMeta?.groundingChunks)
+    ? groundingMeta.groundingChunks
+        .map((c: { web?: { title?: string } }) => c?.web?.title)
+        .filter((t: unknown): t is string => typeof t === 'string' && t.trim().length > 0)
+        .slice(0, 6)
+    : [];
+
+  return {
+    text,
+    modelUsed: model,
+    searchQueries,
+    sourceTitles,
+    usedGoogleSearch: searchQueries.length > 0 || sourceTitles.length > 0,
+    tokens: {
+      prompt: Number(payload?.usageMetadata?.promptTokenCount || 0),
+      output: Number(payload?.usageMetadata?.candidatesTokenCount || 0),
+      total: Number(payload?.usageMetadata?.totalTokenCount || 0),
+    },
+  };
+}
+
+/**
  * Identifies a specific song from soramimi (misheard lyrics), partial lyrics, or vague clues.
+ * Uses a 2-step flow: (1) pure natural-language Google Search grounding -> (2) structured JSON extraction.
  */
 export async function identifySongWithAI(params: {
   apiKey: string;
@@ -446,44 +521,67 @@ export async function identifySongWithAI(params: {
     throw new Error('請輸入空耳歌詞、片段文字或歌曲線索');
   }
 
-  const systemPrompt = `你是專精華語網路迷因、TikTok/YouTube/巴哈姆特/PTT/Dcard「空耳歌詞」的音樂查證專家。
-重要工作順序（務必嚴格遵守）：
-1. **第一步必須先呼叫 Google Search 工具**，直接搜尋「${clue} 空耳 歌」、「${clue} 迷因 歌曲」或「${clue} 歌詞」，確認這個詞在網路社群是不是某首特定歌曲的知名空耳梗或流行迷因。
-2. **禁止在還沒搜尋前就只靠發音拆解隨便猜一首含常見字（例如呼んでる、愛してる）的歌**！如果有查到網路社群熱議的特定歌曲，必須優先把該首熱門原曲排在第一名。
-3. 只有在 Google 搜尋確實查無該空耳迷因時，才退回語音拆解推論。
+  // Step 1: Pure natural-language Google Search (no JSON restriction so Gemini reliably triggers Search!)
+  const research = await runGroundedWebResearch(
+    params.apiKey,
+    params.model || 'auto',
+    `網路空耳歌詞或歌曲線索「${clue}」對應的是哪一首歌？請使用 Google 搜尋「"${clue}" 空耳 歌」與「"${clue}" 迷因 歌詞」，找出最熱門的真實原曲名稱、歌手名稱與對應的原詞。`
+  );
 
-請嚴格只輸出一個合法 JSON 物件（不要多餘前言或結語）：
+  // Step 2: Extract clean structured JSON strictly from the grounded research (or fallback reasoning)
+  const systemPrompt = `你是音樂資訊整理專家。請依據提供的查證資料（若有）整理出最符合的歌曲，並嚴格輸出 JSON：
 {
-  "summary": "1句總結查證結果（有查到迷因請直接點出社群熱梗與原曲）",
+  "summary": "1句繁體中文總結（若下方沒有連網查證資料，請誠實註明為純語音推論，不可假稱經過搜尋）",
   "candidates": [
     {
       "name": "歌曲在 Spotify 上的正式原名（勿加括號註解）",
       "artist": "歌手正式名稱",
       "confidence": "高 / 中 / 低",
-      "matchedLyric": "對應到的真實原文歌詞片段（可附羅馬拼音）",
-      "reason": "簡短說明查證到的空耳迷因出處或發音對應"
+      "matchedLyric": "對應到的真實原文歌詞片段",
+      "reason": "簡短說明對應原因"
     }
   ]
 }
 規則：
-- 第一筆必須是最有把握的唯一最佳答案；若網路查證非常明確只回傳 1 首，有歧義最多 3 首。`;
+1. 若查證資料已明確指出原曲與歌手，必須優先採用查證結果作為第 1 名，切勿擅自改成不相干的歌。
+2. 最多回傳 3 筆，若第 1 筆已非常明確可只回傳 1 筆。`;
 
-  const userPrompt = `請先使用 Google 搜尋「${clue} 空耳 歌」與「${clue} 歌詞 迷因」查證這個詞在網路上對應的是哪一首歌，不要只憑發音猜測。
-使用者提供的空耳／線索：${clue}`;
+  const userPrompt = research.usedGoogleSearch
+    ? `使用者輸入的空耳／線索：${clue}
+
+【Google 連網查證結果】：
+${research.text}
+
+【搜尋到的網頁標題參考】：
+${research.sourceTitles.join(' | ') || '無'}
+
+請根據上述真實查證結果抽出最準確的歌曲 JSON。`
+    : `使用者輸入的空耳／線索：${clue}
+（注意：本次未能取得 Google 連網搜尋結果，請僅依語音與音樂知識審慎推論，並如實說明為推論結果。）`;
 
   const { data: result, usage } = await callGeminiJson<Omit<AiIdentifyResult, 'usage'>>(
     params.apiKey,
     systemPrompt,
     userPrompt,
     params.model,
-    { temperature: 0.2, useGoogleSearch: true, preferReasoningOrder: true }
+    { temperature: 0.15, useGoogleSearch: false }
   );
 
+  const combinedUsage: AiUsageMeta = {
+    model: usage.model,
+    promptTokens: usage.promptTokens + research.tokens.prompt,
+    outputTokens: usage.outputTokens + research.tokens.output,
+    totalTokens: usage.totalTokens + research.tokens.total,
+    searchQueries: research.searchQueries,
+    usedGoogleSearch: research.usedGoogleSearch,
+    searchFallbackReason: research.fallbackReason,
+  };
+
   return {
-    summary: result.summary || '依空耳發音與歌曲線索推論出最可能的曲目：',
+    summary: result.summary || '依空耳發音與歌曲線索整理出最可能的曲目：',
     candidates: (Array.isArray(result.candidates) ? result.candidates : [])
       .filter((c) => c && typeof c.name === 'string' && typeof c.artist === 'string')
       .slice(0, 3),
-    usage,
+    usage: combinedUsage,
   };
 }

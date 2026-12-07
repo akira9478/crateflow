@@ -1073,7 +1073,9 @@ export function SmartRecommendTab({
                                 ? ` (${aiResult.usage.searchQueries.slice(0, 2).join(' / ')})`
                                 : ''
                             }`
-                          : '純模型推理（未觸發連網搜尋）'}
+                          : aiResult.usage.searchFallbackReason
+                            ? `純模型推理（${aiResult.usage.searchFallbackReason}）`
+                            : '純模型推理（未觸發連網搜尋）'}
                       </>
                     )}
                   </p>
