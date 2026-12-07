@@ -1319,8 +1319,9 @@ export default function App() {
               poolEntries={filterResult.poolEntries}
               trackMap={trackMap}
               activeTrack={activeTrack}
+              isDark={isDark}
               isAuthenticated={isAuthenticated}
-              onPlayNow={triggerPlayTrack}
+              onPlayNext={handlePlayNextInsert}
               onAddToQueue={handleAddToQueue}
               onExportToSpotify={handleOpenExportSpotifyPlaylist}
               onRegisterDiscoveredTracks={handleRegisterDiscoveredTracks}

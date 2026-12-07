@@ -117,6 +117,22 @@ export function useSpotifyPlayer({
     };
   }, [activeTrackId]);
 
+  const pickPreferredIosDevice = useCallback((list: SpotifyDevice[]): SpotifyDevice | undefined => {
+    const isIpad =
+      typeof navigator !== 'undefined' &&
+      (/iPad/.test(navigator.userAgent || '') ||
+        (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1));
+    const localMobile = list.find((d) =>
+      isIpad
+        ? /tablet/i.test(d.type) || /ipad/i.test(d.name)
+        : /smartphone/i.test(d.type) || /iphone/i.test(d.name)
+    );
+    if (localMobile) return localMobile;
+    const anyMobile = list.find((d) => /tablet|smartphone/i.test(d.type));
+    if (anyMobile) return anyMobile;
+    return undefined;
+  }, []);
+
   const refreshDevices = useCallback(async () => {
     if (!isAuthenticated) return [] as SpotifyDevice[];
     try {
@@ -125,18 +141,23 @@ export function useSpotifyPlayer({
       if (list.length > 0 && (isIos || !sdkReady)) {
         const stillExists = selectedDeviceId && list.some((d) => d.id === selectedDeviceId);
         if (!stillExists) {
-          const activeDev =
-            list.find((d) => d.is_active) ||
-            list.find((d) => /tablet|smartphone/i.test(d.type)) ||
-            list[0];
-          setSelectedDeviceId(activeDev.id);
+          if (isIos) {
+            // On iPad/iPhone, strictly prefer this iOS device over any open desktop/PC Spotify
+            const localDev = pickPreferredIosDevice(list);
+            if (localDev) {
+              setSelectedDeviceId(localDev.id);
+            }
+          } else {
+            const activeDev = list.find((d) => d.is_active) || list[0];
+            setSelectedDeviceId(activeDev.id);
+          }
         }
       }
       return list;
     } catch {
       return [] as SpotifyDevice[];
     }
-  }, [isAuthenticated, isIos, sdkReady, selectedDeviceId]);
+  }, [isAuthenticated, isIos, sdkReady, selectedDeviceId, pickPreferredIosDevice]);
 
   // Auto-refresh Spotify Connect devices when returning to the PWA/tab (essential on iPadOS)
   useEffect(() => {
@@ -410,10 +431,9 @@ export function useSpotifyPlayer({
         if (isDeviceOrGatewayErr) {
           try {
             const freshDevices = await refreshDevices();
-            const bestDev =
-              freshDevices.find((d) => d.is_active) ||
-              freshDevices.find((d) => /tablet|smartphone/i.test(d.type)) ||
-              freshDevices[0];
+            const bestDev = isIos
+              ? pickPreferredIosDevice(freshDevices)
+              : freshDevices.find((d) => d.is_active) || freshDevices[0];
 
             await new Promise((r) => setTimeout(r, 400));
             if (bestDev) {
@@ -421,9 +441,11 @@ export function useSpotifyPlayer({
               await attemptPlay(bestDev.id);
               return true;
             }
-            // Last resort: omit device_id to let Spotify pick any active device
-            await attemptPlay(null);
-            return true;
+            // Only omit device_id on non-iOS so iPad/iPhone won't accidentally hijack a PC Spotify
+            if (!isIos) {
+              await attemptPlay(null);
+              return true;
+            }
           } catch {
             // Fall through to friendly guidance message
           }
@@ -438,7 +460,7 @@ export function useSpotifyPlayer({
         return false;
       }
     },
-    [isAuthenticated, forceEmbedFallback, targetDeviceId, refreshDevices, isIos]
+    [isAuthenticated, forceEmbedFallback, targetDeviceId, refreshDevices, isIos, pickPreferredIosDevice]
   );
 
   const playUri = useCallback((uri: string) => playUris([uri]), [playUris]);

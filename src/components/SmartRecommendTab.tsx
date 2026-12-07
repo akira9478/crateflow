@@ -1,10 +1,12 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   ChevronDown,
   ChevronUp,
   Compass,
   ExternalLink,
+  Headphones,
   KeyRound,
+  ListEnd,
   ListMusic,
   ListPlus,
   Loader2,
@@ -12,6 +14,7 @@ import {
   RefreshCw,
   Sparkles,
   Wand2,
+  X,
 } from 'lucide-react';
 import {
   DEFAULT_GEMINI_MODELS,
@@ -41,8 +44,9 @@ interface SmartRecommendTabProps {
   poolEntries: PoolTrackEntry[];
   trackMap: Map<string, TrackMaster>;
   activeTrack: TrackMaster | null;
+  isDark: boolean;
   isAuthenticated: boolean;
-  onPlayNow: (trackId: string) => void;
+  onPlayNext: (trackId: string) => void;
   onAddToQueue: (trackIds: string[], replace?: boolean, autoPlay?: boolean) => void;
   onExportToSpotify: (trackIds: string[], label: string) => void;
   onRegisterDiscoveredTracks: (tracks: TrackMaster[]) => Promise<void>;
@@ -95,13 +99,15 @@ export function SmartRecommendTab({
   poolEntries,
   trackMap,
   activeTrack,
+  isDark,
   isAuthenticated,
-  onPlayNow,
+  onPlayNext,
   onAddToQueue,
   onExportToSpotify,
   onRegisterDiscoveredTracks,
 }: SmartRecommendTabProps) {
   const [section, setSection] = useState<'local' | 'ai'>('local');
+  const [previewTrack, setPreviewTrack] = useState<{ id: string; name: string } | null>(null);
 
   // AI Configuration & Input State
   const [geminiKey, setGeminiKey] = useState(() => getGeminiApiKey());
@@ -109,6 +115,31 @@ export function SmartRecommendTab({
   const [selectedModel, setSelectedModel] = useState(() => getSelectedGeminiModel());
   const [availableModels, setAvailableModels] = useState<string[]>(DEFAULT_GEMINI_MODELS);
   const [loadingModels, setLoadingModels] = useState(false);
+  const [modelsLoadedForKey, setModelsLoadedForKey] = useState('');
+
+  // Auto-load available Gemini models when entering AI tab with a saved key
+  useEffect(() => {
+    const key = geminiKey.trim();
+    if (section !== 'ai' || !key || modelsLoadedForKey === key) return;
+    let cancelled = false;
+    setLoadingModels(true);
+    listAvailableGeminiModels(key)
+      .then((list) => {
+        if (!cancelled) {
+          setAvailableModels(list);
+          setModelsLoadedForKey(key);
+        }
+      })
+      .catch(() => {
+        // Keep default fallback list silently on transient error
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingModels(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [section, geminiKey, modelsLoadedForKey]);
   const [aiMode, setAiMode] = useState<'library' | 'discover' | 'identify'>('library');
   const [prompt, setPrompt] = useState('');
   const [targetCount, setTargetCount] = useState<number>(15);
@@ -288,9 +319,11 @@ export function SmartRecommendTab({
   };
 
   const handleSaveGeminiKey = () => {
-    setGeminiApiKey(geminiKey);
-    if (geminiKey.trim()) {
+    const trimmed = geminiKey.trim();
+    setGeminiApiKey(trimmed);
+    if (trimmed) {
       setShowKeyBox(false);
+      setModelsLoadedForKey('');
     }
   };
 
@@ -525,6 +558,36 @@ export function SmartRecommendTab({
         </span>
       </div>
 
+      {/* Non-Disruptive Inline Spotify Preview Bar (does not touch active playback queue) */}
+      {previewTrack && (
+        <div className="rounded-lg border border-emerald-500/40 bg-white dark:bg-[#13171D] p-3 space-y-2 shadow-sm">
+          <div className="flex items-center justify-between gap-2 text-xs">
+            <span className="inline-flex items-center gap-1.5 font-medium text-emerald-700 dark:text-emerald-400 truncate">
+              <Headphones className="w-3.5 h-3.5 shrink-0" />
+              試聽模式（不影響目前播放佇列）：{previewTrack.name}
+            </span>
+            <button
+              type="button"
+              onClick={() => setPreviewTrack(null)}
+              aria-label="關閉試聽"
+              className="p-1 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+          <iframe
+            key={`${previewTrack.id}-${isDark ? 'dark' : 'light'}`}
+            title={`Spotify Preview - ${previewTrack.name}`}
+            src={`https://open.spotify.com/embed/track/${previewTrack.id}?utm_source=generator&theme=${isDark ? '0' : '1'}`}
+            width="100%"
+            height="80"
+            allow="autoplay; clipboard-write; encrypted-media; fullscreen; picture-in-picture"
+            loading="lazy"
+            className="rounded-md border-0 bg-transparent"
+          />
+        </div>
+      )}
+
       {section === 'local' ? (
         /* ==================== LOCAL MIXES ==================== */
         localMixes.length === 0 ? (
@@ -582,14 +645,26 @@ export function SmartRecommendTab({
                               {t.audio ? ` · ${Math.round(t.audio.tempo)} BPM` : ''}
                             </p>
                           </div>
-                          <button
-                            type="button"
-                            onClick={() => onPlayNow(t.id)}
-                            aria-label={`播放 ${t.name}`}
-                            className="p-1 text-slate-400 hover:text-emerald-600 dark:hover:text-emerald-400 cursor-pointer"
-                          >
-                            <Play className="w-3.5 h-3.5" />
-                          </button>
+                          <div className="flex items-center gap-0.5 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => setPreviewTrack({ id: t.id, name: t.name })}
+                              title="獨立試聽（不影響目前佇列）"
+                              aria-label={`試聽 ${t.name}`}
+                              className="p-1 text-slate-400 hover:text-emerald-600 dark:hover:text-emerald-400 cursor-pointer"
+                            >
+                              <Headphones className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => onPlayNext(t.id)}
+                              title="插播下一首"
+                              aria-label={`插播下一首 ${t.name}`}
+                              className="p-1 text-slate-400 hover:text-emerald-600 dark:hover:text-emerald-400 cursor-pointer"
+                            >
+                              <ListEnd className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
                         </div>
                       ))}
                     </div>
@@ -1063,15 +1138,28 @@ export function SmartRecommendTab({
                         <>
                           <button
                             type="button"
-                            onClick={() => onPlayNow(item.track!.id)}
-                            aria-label={`播放 ${item.name}`}
+                            onClick={() =>
+                              setPreviewTrack({ id: item.track!.id, name: item.name })
+                            }
+                            title="獨立試聽（不影響目前佇列）"
+                            aria-label={`試聽 ${item.name}`}
                             className="p-1.5 text-slate-400 hover:text-emerald-600 dark:hover:text-emerald-400 cursor-pointer"
                           >
-                            <Play className="w-3.5 h-3.5" />
+                            <Headphones className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onPlayNext(item.track!.id)}
+                            title="插播下一首"
+                            aria-label={`插播下一首 ${item.name}`}
+                            className="p-1.5 text-slate-400 hover:text-emerald-600 dark:hover:text-emerald-400 cursor-pointer"
+                          >
+                            <ListEnd className="w-3.5 h-3.5" />
                           </button>
                           <button
                             type="button"
                             onClick={() => onAddToQueue([item.track!.id], false)}
+                            title="加入佇列尾端"
                             aria-label={`將 ${item.name} 加入佇列`}
                             className="p-1.5 text-slate-400 hover:text-emerald-600 dark:hover:text-emerald-400 cursor-pointer"
                           >

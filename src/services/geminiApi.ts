@@ -155,50 +155,70 @@ async function callGeminiJson<T>(
   apiKey: string,
   systemPrompt: string,
   userPrompt: string,
-  preferredModel = 'auto'
+  preferredModel = 'auto',
+  options: { temperature?: number; useGoogleSearch?: boolean; preferReasoningOrder?: boolean } = {}
 ): Promise<{ data: T; usage: AiUsageMeta }> {
   const key = apiKey.trim();
   if (!key) {
     throw new Error('請先填入你的免費 Gemini API Key');
   }
 
+  const baseOrder = options.preferReasoningOrder
+    ? ['gemini-3.5-flash', 'gemini-3.5-flash-lite', 'gemini-2.5-flash-lite']
+    : DEFAULT_GEMINI_MODELS;
+
   const modelsToTry =
     preferredModel && preferredModel !== 'auto'
-      ? [preferredModel, ...DEFAULT_GEMINI_MODELS.filter((m) => m !== preferredModel)]
-      : DEFAULT_GEMINI_MODELS;
+      ? [preferredModel, ...baseOrder.filter((m) => m !== preferredModel)]
+      : baseOrder;
 
-  const requestBody = JSON.stringify({
-    systemInstruction: {
-      parts: [{ text: systemPrompt }],
-    },
-    contents: [
-      {
-        role: 'user',
-        parts: [{ text: userPrompt }],
+  const buildBody = (enableSearch: boolean) =>
+    JSON.stringify({
+      systemInstruction: {
+        parts: [{ text: systemPrompt }],
       },
-    ],
-    generationConfig: {
-      temperature: 0.7,
-      responseMimeType: 'application/json',
-    },
-  });
+      contents: [
+        {
+          role: 'user',
+          parts: [{ text: userPrompt }],
+        },
+      ],
+      ...(enableSearch ? { tools: [{ google_search: {} }] } : {}),
+      generationConfig: {
+        temperature: options.temperature ?? 0.7,
+        ...(enableSearch ? {} : { responseMimeType: 'application/json' }),
+      },
+    });
 
   let lastError = 'Gemini API 暫時無法回應，請稍後再試';
 
   for (let i = 0; i < modelsToTry.length; i++) {
     const model = modelsToTry[i];
-    const res = await fetch(
+    let res = await fetch(
       `${GEMINI_API_BASE}/${model}:generateContent?key=${encodeURIComponent(key)}`,
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: requestBody,
+        body: buildBody(Boolean(options.useGoogleSearch)),
       }
     );
 
+    // If a model rejects google_search tool with 400, immediately retry same model without search tool
+    if (res.status === 400 && options.useGoogleSearch) {
+      res = await fetch(
+        `${GEMINI_API_BASE}/${model}:generateContent?key=${encodeURIComponent(key)}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: buildBody(false),
+        }
+      );
+    }
+
     const payload = await res.json().catch(() => ({}));
     if (res.ok) {
-      const text: string | undefined = payload?.candidates?.[0]?.content?.parts?.[0]?.text;
+      const parts: { text?: string }[] = payload?.candidates?.[0]?.content?.parts || [];
+      const text = parts.map((p) => p.text || '').join('\n').trim();
       if (!text) {
         throw new Error('AI 未回傳有效結果，請稍後再試');
       }
@@ -210,7 +230,9 @@ async function callGeminiJson<T>(
       };
       recordGeminiUsage(usage);
       try {
-        return { data: JSON.parse(extractJsonText(text)) as T, usage };
+        const cleaned = extractJsonText(text);
+        const jsonSliceMatch = cleaned.match(/\{[\s\S]*\}/);
+        return { data: JSON.parse(jsonSliceMatch ? jsonSliceMatch[0] : cleaned) as T, usage };
       } catch {
         throw new Error('AI 回傳格式解析失敗，請再試一次');
       }
@@ -219,7 +241,6 @@ async function callGeminiJson<T>(
     const rawMsg: string = payload?.error?.message || `Gemini API 錯誤 (${res.status})`;
     lastError = rawMsg;
 
-    // On transient high demand (503/429) or unavailable model (404), pause briefly and try next fallback model
     if (res.status === 503 || res.status === 429 || res.status === 404) {
       if (i + 1 < modelsToTry.length) {
         await sleep(1200);
@@ -399,32 +420,34 @@ export async function identifySongWithAI(params: {
     throw new Error('請輸入空耳歌詞、片段文字或歌曲線索');
   }
 
-  const systemPrompt = `你是精通日文、韓文、英文、華語流行歌與網路「空耳（諧音歌詞）」的資深音樂辨識專家。
-使用者會提供一段空耳諧音、片段歌詞、動漫/廣告/短影音線索，請幫他找出「最可能是哪一首歌」，並嚴格以繁體中文輸出 JSON：
+  const systemPrompt = `你是精通日文、韓文、英文、華語流行歌與台灣網路「空耳（諧音歌詞）」的資深音樂辨識專家。
+請務必先運用搜尋能力查證該空耳諧音在 PTT、Dcard、巴哈姆特、YouTube 留言或歌詞網的真實出處，並將中文/台語發音拆解為日文假名、韓文或英文音節仔細比對，切勿憑空捏造不存在的歌。
+請嚴格只輸出一個合法 JSON 物件（不要多餘前言或結語）：
 {
-  "summary": "1句總結判斷依據（例如發音對應到哪句原詞）",
+  "summary": "1句總結判斷依據（說明發音或查證結果）",
   "candidates": [
     {
-      "name": "歌曲正式原名（利於 Spotify 搜尋）",
+      "name": "歌曲在 Spotify 上的正式原名（勿加括號註解）",
       "artist": "歌手正式名稱",
       "confidence": "高 / 中 / 低",
-      "matchedLyric": "對應到的原文歌詞或副歌片段（可附羅馬拼音）",
-      "reason": "簡短說明為何這段空耳或線索對應到這首歌"
+      "matchedLyric": "對應到的真實原文歌詞片段（可附羅馬拼音）",
+      "reason": "簡短說明這段空耳如何對應到原詞發音或出處"
     }
   ]
 }
 規則：
-1. 第一筆必須是最有把握的唯一最佳答案；若線索非常明確只回傳 1 首，若略有歧義最多補充至 3 首（按可能性由高到低）。
-2. name 與 artist 請使用 Spotify 上最標準的原文名稱（不要加多餘註解），方便直接搜尋播放。`;
+1. 第一筆必須是最有把握的唯一最佳答案；若非常確定只給 1 首，有歧義最多 3 首。
+2. 嚴格確認歌名與歌手真實存在，若空耳是網路知名梗，務必優先回傳該首原曲。`;
 
-  const userPrompt = `請幫我辨識這是哪一首歌，線索如下：
+  const userPrompt = `請幫我查證並辨識這是哪一首歌，空耳／線索如下：
 ${clue}`;
 
   const { data: result, usage } = await callGeminiJson<Omit<AiIdentifyResult, 'usage'>>(
     params.apiKey,
     systemPrompt,
     userPrompt,
-    params.model
+    params.model,
+    { temperature: 0.2, useGoogleSearch: true, preferReasoningOrder: true }
   );
 
   return {
