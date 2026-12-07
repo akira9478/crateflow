@@ -297,19 +297,18 @@ export function SmartRecommendTab({
           count: targetCount,
         });
 
-        const items: ResolvedAiTrack[] = res.picks
-          .map((p) => {
-            const t = trackMap.get(p.id) ?? null;
-            if (!t) return null;
-            return {
-              key: t.id,
-              track: t,
-              name: t.name,
-              artist: t.artists.join(', '),
-              reason: p.reason,
-            };
-          })
-          .filter((x): x is ResolvedAiTrack => Boolean(x));
+        const items: ResolvedAiTrack[] = [];
+        for (const p of res.picks) {
+          const t = trackMap.get(p.id);
+          if (!t) continue;
+          items.push({
+            key: t.id,
+            track: t,
+            name: t.name,
+            artist: t.artists.join(', '),
+            reason: p.reason,
+          });
+        }
 
         setAiResult({
           mode: 'library',
