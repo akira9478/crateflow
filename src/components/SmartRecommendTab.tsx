@@ -15,6 +15,9 @@ import {
 import {
   discoverNewTracksWithAI,
   generateLibraryPlaylistWithAI,
+  getDailyGeminiUsage,
+  type AiUsageMeta,
+  type DailyGeminiUsage,
 } from '../services/geminiApi';
 import { searchSpotifyTrack } from '../services/spotifyApi';
 import { getGeminiApiKey, setGeminiApiKey } from '../services/spotifyAuth';
@@ -98,6 +101,7 @@ export function SmartRecommendTab({
   const [showAllLocalTags, setShowAllLocalTags] = useState(false);
 
   // AI Output State
+  const [dailyUsage, setDailyUsage] = useState<DailyGeminiUsage>(() => getDailyGeminiUsage());
   const [aiLoading, setAiLoading] = useState(false);
   const [aiStatusText, setAiStatusText] = useState('');
   const [aiError, setAiError] = useState<string | null>(null);
@@ -105,6 +109,7 @@ export function SmartRecommendTab({
     mode: 'library' | 'discover';
     playlistName: string;
     summary: string;
+    usage: AiUsageMeta;
     items: ResolvedAiTrack[];
   } | null>(null);
 
@@ -314,8 +319,10 @@ export function SmartRecommendTab({
           mode: 'library',
           playlistName: res.playlistName,
           summary: res.summary,
+          usage: res.usage,
           items,
         });
+        setDailyUsage(getDailyGeminiUsage());
       } else {
         setAiStatusText('AI 正在依據你的本地標籤探索新歌...');
         const res = await discoverNewTracksWithAI({
@@ -366,8 +373,10 @@ export function SmartRecommendTab({
           mode: 'discover',
           playlistName: res.playlistName,
           summary: res.summary,
+          usage: res.usage,
           items: resolvedItems,
         });
+        setDailyUsage(getDailyGeminiUsage());
       }
     } catch (err) {
       setAiError(err instanceof Error ? err.message : 'AI 推薦發生錯誤');
@@ -578,6 +587,22 @@ export function SmartRecommendTab({
                 </p>
               </div>
             )}
+
+            <div className="px-4 py-2 border-t border-slate-100 dark:border-slate-800/70 bg-[#F6F7F9]/50 dark:bg-[#0B0E11]/50 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400">
+              <span className="font-mono-nums">
+                今日已呼叫 {dailyUsage.requests} 次 · 累積 {dailyUsage.totalTokens.toLocaleString()} tokens
+                {dailyUsage.lastModel ? ` · 最近模型 ${dailyUsage.lastModel}` : ''}
+              </span>
+              <a
+                href="https://aistudio.google.com/usage"
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-400 hover:underline whitespace-nowrap"
+              >
+                查看官方剩餘額度
+                <ExternalLink className="w-3 h-3" />
+              </a>
+            </div>
           </div>
 
           {/* AI Prompt + Local Tag Picker Form */}
@@ -807,6 +832,9 @@ export function SmartRecommendTab({
                   </div>
                   <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
                     {aiResult.summary}
+                  </p>
+                  <p className="text-[11px] font-mono-nums text-slate-400 dark:text-slate-500">
+                    模型：{aiResult.usage.model} · 本次消耗 {aiResult.usage.totalTokens.toLocaleString()} tokens
                   </p>
                 </div>
 

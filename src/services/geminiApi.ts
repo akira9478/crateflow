@@ -1,7 +1,69 @@
 import type { CultureCategory, MoodCategory, TrackMaster } from '../types/music';
 
-const GEMINI_ENDPOINT =
-  'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent';
+const GEMINI_API_BASE = 'https://generativelanguage.googleapis.com/v1beta/models';
+const GEMINI_MODEL_FALLBACKS = [
+  'gemini-3.5-flash-lite',
+  'gemini-3.5-flash',
+  'gemini-2.5-flash-lite',
+];
+
+export interface AiUsageMeta {
+  model: string;
+  promptTokens: number;
+  outputTokens: number;
+  totalTokens: number;
+}
+
+export interface DailyGeminiUsage {
+  date: string; // YYYY-MM-DD
+  requests: number;
+  totalTokens: number;
+  lastModel: string;
+}
+
+const USAGE_STORAGE_KEY = 'crateflow_gemini_daily_usage';
+
+function getTodayStr(): string {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+export function getDailyGeminiUsage(): DailyGeminiUsage {
+  const today = getTodayStr();
+  try {
+    const raw = localStorage.getItem(USAGE_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<DailyGeminiUsage>;
+      if (parsed.date === today) {
+        return {
+          date: today,
+          requests: Number(parsed.requests || 0),
+          totalTokens: Number(parsed.totalTokens || 0),
+          lastModel: String(parsed.lastModel || ''),
+        };
+      }
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return { date: today, requests: 0, totalTokens: 0, lastModel: '' };
+}
+
+function recordGeminiUsage(meta: AiUsageMeta): DailyGeminiUsage {
+  const cur = getDailyGeminiUsage();
+  const next: DailyGeminiUsage = {
+    date: cur.date,
+    requests: cur.requests + 1,
+    totalTokens: cur.totalTokens + meta.totalTokens,
+    lastModel: meta.model,
+  };
+  try {
+    localStorage.setItem(USAGE_STORAGE_KEY, JSON.stringify(next));
+  } catch {
+    // ignore storage errors
+  }
+  return next;
+}
 
 export interface AiLibraryPick {
   id: string;
@@ -12,6 +74,7 @@ export interface AiLibraryRecommendation {
   playlistName: string;
   summary: string;
   picks: AiLibraryPick[];
+  usage: AiUsageMeta;
 }
 
 export interface AiDiscoveryPick {
@@ -24,6 +87,7 @@ export interface AiDiscoveryRecommendation {
   playlistName: string;
   summary: string;
   picks: AiDiscoveryPick[];
+  usage: AiUsageMeta;
 }
 
 function extractJsonText(raw: string): string {
@@ -32,48 +96,89 @@ function extractJsonText(raw: string): string {
   return fenced ? fenced[1].trim() : trimmed;
 }
 
-async function callGeminiJson<T>(apiKey: string, systemPrompt: string, userPrompt: string): Promise<T> {
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function callGeminiJson<T>(
+  apiKey: string,
+  systemPrompt: string,
+  userPrompt: string
+): Promise<{ data: T; usage: AiUsageMeta }> {
   const key = apiKey.trim();
   if (!key) {
     throw new Error('請先填入你的免費 Gemini API Key');
   }
 
-  const res = await fetch(`${GEMINI_ENDPOINT}?key=${encodeURIComponent(key)}`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      systemInstruction: {
-        parts: [{ text: systemPrompt }],
+  const requestBody = JSON.stringify({
+    systemInstruction: {
+      parts: [{ text: systemPrompt }],
+    },
+    contents: [
+      {
+        role: 'user',
+        parts: [{ text: userPrompt }],
       },
-      contents: [
-        {
-          role: 'user',
-          parts: [{ text: userPrompt }],
-        },
-      ],
-      generationConfig: {
-        temperature: 0.7,
-        responseMimeType: 'application/json',
-      },
-    }),
+    ],
+    generationConfig: {
+      temperature: 0.7,
+      responseMimeType: 'application/json',
+    },
   });
 
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    const errMsg = data?.error?.message || `Gemini API 錯誤 (${res.status})`;
-    throw new Error(errMsg);
+  let lastError = 'Gemini API 暫時無法回應，請稍後再試';
+
+  for (let i = 0; i < GEMINI_MODEL_FALLBACKS.length; i++) {
+    const model = GEMINI_MODEL_FALLBACKS[i];
+    const res = await fetch(
+      `${GEMINI_API_BASE}/${model}:generateContent?key=${encodeURIComponent(key)}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: requestBody,
+      }
+    );
+
+    const payload = await res.json().catch(() => ({}));
+    if (res.ok) {
+      const text: string | undefined = payload?.candidates?.[0]?.content?.parts?.[0]?.text;
+      if (!text) {
+        throw new Error('AI 未回傳有效結果，請稍後再試');
+      }
+      const usage: AiUsageMeta = {
+        model,
+        promptTokens: Number(payload?.usageMetadata?.promptTokenCount || 0),
+        outputTokens: Number(payload?.usageMetadata?.candidatesTokenCount || 0),
+        totalTokens: Number(payload?.usageMetadata?.totalTokenCount || 0),
+      };
+      recordGeminiUsage(usage);
+      try {
+        return { data: JSON.parse(extractJsonText(text)) as T, usage };
+      } catch {
+        throw new Error('AI 回傳格式解析失敗，請再試一次');
+      }
+    }
+
+    const rawMsg: string = payload?.error?.message || `Gemini API 錯誤 (${res.status})`;
+    lastError = rawMsg;
+
+    // On transient high demand (503/429) or unavailable model (404), pause briefly and try next fallback model
+    if (res.status === 503 || res.status === 429 || res.status === 404) {
+      if (i + 1 < GEMINI_MODEL_FALLBACKS.length) {
+        await sleep(1200);
+        continue;
+      }
+    } else {
+      throw new Error(rawMsg);
+    }
   }
 
-  const text: string | undefined = data?.candidates?.[0]?.content?.parts?.[0]?.text;
-  if (!text) {
-    throw new Error('AI 未回傳有效結果，請稍後再試');
+  if (/high demand|overloaded|unavailable|503/i.test(lastError)) {
+    throw new Error(
+      'Gemini 伺服器目前處於尖峰負載（已自動嘗試備援模型仍繁忙），請過幾秒後再點一次「生成 AI 推薦」。'
+    );
   }
-
-  try {
-    return JSON.parse(extractJsonText(text)) as T;
-  } catch {
-    throw new Error('AI 回傳格式解析失敗，請再試一次');
-  }
+  throw new Error(lastError);
 }
 
 /**
@@ -147,7 +252,7 @@ export async function generateLibraryPlaylistWithAI(params: {
 候選曲庫（格式：ID | 歌名 | 歌手 | 文化圈 | 能量 | BPM | 能量值 | 標籤）：
 ${compactCatalog}`;
 
-  const result = await callGeminiJson<AiLibraryRecommendation>(
+  const { data: result, usage } = await callGeminiJson<Omit<AiLibraryRecommendation, 'usage'>>(
     params.apiKey,
     systemPrompt,
     userPrompt
@@ -165,6 +270,7 @@ ${compactCatalog}`;
     playlistName: result.playlistName || 'AI 策展歌單',
     summary: result.summary || '依據你的條件與本地標籤精選排序。',
     picks: cleanPicks,
+    usage,
   };
 }
 
@@ -203,7 +309,7 @@ export async function discoverNewTracksWithAI(params: {
 想搭配的本地標籤：${params.selectedTags.length ? params.selectedTags.join('、') : '不限'}
 使用者目前曲庫風格參考（請避開重複）：${sampleTracks || '無'}`;
 
-  const result = await callGeminiJson<AiDiscoveryRecommendation>(
+  const { data: result, usage } = await callGeminiJson<Omit<AiDiscoveryRecommendation, 'usage'>>(
     params.apiKey,
     systemPrompt,
     userPrompt
@@ -215,5 +321,6 @@ export async function discoverNewTracksWithAI(params: {
     picks: Array.isArray(result.picks)
       ? result.picks.filter((p) => p && typeof p.name === 'string' && typeof p.artist === 'string')
       : [],
+    usage,
   };
 }
