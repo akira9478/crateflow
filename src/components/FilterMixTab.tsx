@@ -81,6 +81,7 @@ export function FilterMixTab({
   const [showMoreCategories, setShowMoreCategories] = useState(false);
   const [showMoreArtists, setShowMoreArtists] = useState(false);
   const [showMoreTags, setShowMoreTags] = useState(false);
+  const [showCustomDate, setShowCustomDate] = useState(false);
   const [showThresholdPanel, setShowThresholdPanel] = useState(false);
   const [savingPreset, setSavingPreset] = useState(false);
   const [presetName, setPresetName] = useState('');
@@ -169,6 +170,67 @@ export function FilterMixTab({
     setPresetName('');
     setSavingPreset(false);
   };
+
+  const formatIsoDate = (d: Date): string => {
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    return `${y}-${m}-${day}`;
+  };
+
+  const applyRelativeDays = (days: number) => {
+    const now = new Date();
+    const from = new Date(now.getTime() - days * 86_400_000);
+    onChangeRules({
+      ...rules,
+      dateRange: { from: formatIsoDate(from), to: '' },
+    });
+  };
+
+  const applyYearFilter = (year: number) => {
+    onChangeRules({
+      ...rules,
+      dateRange: { from: `${year}-01-01`, to: `${year}-12-31` },
+    });
+  };
+
+  const clearDateRange = () => {
+    onChangeRules({
+      ...rules,
+      dateRange: { from: '', to: '' },
+    });
+  };
+
+  // Extract up to 3 most recent years present in current pool for 1-tap year filtering
+  const availableAddedYears = useMemo(() => {
+    const years = new Set<number>();
+    for (const e of result.poolEntries) {
+      if (e.addedTimestamp > 0) {
+        const y = new Date(e.addedTimestamp).getFullYear();
+        if (y >= 2008 && y <= 2100) years.add(y);
+      }
+    }
+    return Array.from(years)
+      .sort((a, b) => b - a)
+      .slice(0, 3);
+  }, [result.poolEntries]);
+
+  const activeDatePresetKey = useMemo(() => {
+    const { from, to } = rules.dateRange;
+    if (!from && !to) return 'all';
+    if (!to) {
+      const now = Date.now();
+      for (const days of [7, 30, 90, 365]) {
+        const expected = formatIsoDate(new Date(now - days * 86_400_000));
+        if (from === expected) return `days_${days}`;
+      }
+    }
+    const yearMatch = from.match(/^(\d{4})-01-01$/);
+    if (yearMatch && to === `${yearMatch[1]}-12-31`) {
+      return `year_${yearMatch[1]}`;
+    }
+    return 'custom';
+  }, [rules.dateRange]);
 
   const hasActiveFilter =
     rules.cultures.length > 0 ||
@@ -524,38 +586,110 @@ export function FilterMixTab({
             </div>
           </div>
 
-          {/* Liked / Added Date Range */}
+          {/* Liked / Added Date Range (1-Tap Presets + Optional Custom Range) */}
           <div className="space-y-2">
-            <span className="block text-xs font-medium text-slate-500 dark:text-slate-400">
-              按讚 / 加入日期區間
-            </span>
-            <div className="flex items-center gap-2">
-              <input
-                type="date"
-                aria-label="起始日期"
-                value={rules.dateRange.from}
-                onChange={(e) =>
-                  onChangeRules({
-                    ...rules,
-                    dateRange: { ...rules.dateRange, from: e.target.value },
-                  })
-                }
-                className="flex-1 h-8 px-2 text-xs font-mono-nums rounded-md border border-slate-200 dark:border-slate-800 bg-[#F6F7F9] dark:bg-[#0B0E11] text-slate-800 dark:text-slate-200 focus:outline-none focus:border-emerald-500"
-              />
-              <span className="text-xs text-slate-400">至</span>
-              <input
-                type="date"
-                aria-label="結束日期"
-                value={rules.dateRange.to}
-                onChange={(e) =>
-                  onChangeRules({
-                    ...rules,
-                    dateRange: { ...rules.dateRange, to: e.target.value },
-                  })
-                }
-                className="flex-1 h-8 px-2 text-xs font-mono-nums rounded-md border border-slate-200 dark:border-slate-800 bg-[#F6F7F9] dark:bg-[#0B0E11] text-slate-800 dark:text-slate-200 focus:outline-none focus:border-emerald-500"
-              />
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                按讚 / 加入日期區間
+              </span>
+              <div className="flex items-center gap-2">
+                {(rules.dateRange.from || rules.dateRange.to) && (
+                  <button
+                    type="button"
+                    onClick={clearDateRange}
+                    className="text-[11px] text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer"
+                  >
+                    清除日期
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setShowCustomDate((v) => !v)}
+                  className="text-[11px] text-slate-500 hover:text-emerald-600 dark:hover:text-emerald-400 cursor-pointer"
+                >
+                  {showCustomDate ? '收合自訂' : '自訂區間'}
+                </button>
+              </div>
             </div>
+
+            <div className="flex flex-wrap gap-1.5">
+              <button
+                type="button"
+                onClick={clearDateRange}
+                className={`px-2.5 py-1 text-xs font-medium rounded-md border transition-colors cursor-pointer ${
+                  activeDatePresetKey === 'all'
+                    ? 'bg-emerald-700 dark:bg-emerald-600 text-white border-emerald-700 dark:border-emerald-600'
+                    : 'bg-[#F6F7F9] dark:bg-[#0B0E11] text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-800 hover:border-emerald-500/70'
+                }`}
+              >
+                全部
+              </button>
+              {(
+                [
+                  { key: 'days_7', label: '近 7 天', days: 7 },
+                  { key: 'days_30', label: '近 30 天', days: 30 },
+                  { key: 'days_90', label: '近 3 個月', days: 90 },
+                  { key: 'days_365', label: '近 1 年', days: 365 },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.key}
+                  type="button"
+                  onClick={() => applyRelativeDays(opt.days)}
+                  className={`px-2.5 py-1 text-xs font-medium rounded-md border transition-colors cursor-pointer ${
+                    activeDatePresetKey === opt.key
+                      ? 'bg-emerald-700 dark:bg-emerald-600 text-white border-emerald-700 dark:border-emerald-600'
+                      : 'bg-[#F6F7F9] dark:bg-[#0B0E11] text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-800 hover:border-emerald-500/70'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+              {availableAddedYears.map((yr) => (
+                <button
+                  key={yr}
+                  type="button"
+                  onClick={() => applyYearFilter(yr)}
+                  className={`px-2.5 py-1 text-xs font-medium font-mono-nums rounded-md border transition-colors cursor-pointer ${
+                    activeDatePresetKey === `year_${yr}`
+                      ? 'bg-emerald-700 dark:bg-emerald-600 text-white border-emerald-700 dark:border-emerald-600'
+                      : 'bg-[#F6F7F9] dark:bg-[#0B0E11] text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-800 hover:border-emerald-500/70'
+                  }`}
+                >
+                  {yr}
+                </button>
+              ))}
+            </div>
+
+            {(showCustomDate || activeDatePresetKey === 'custom') && (
+              <div className="flex items-center gap-2 pt-1">
+                <input
+                  type="date"
+                  aria-label="起始日期"
+                  value={rules.dateRange.from}
+                  onChange={(e) =>
+                    onChangeRules({
+                      ...rules,
+                      dateRange: { ...rules.dateRange, from: e.target.value },
+                    })
+                  }
+                  className="flex-1 h-8 px-2 text-xs font-mono-nums rounded-md border border-slate-200 dark:border-slate-800 bg-[#F6F7F9] dark:bg-[#0B0E11] text-slate-800 dark:text-slate-200 focus:outline-none focus:border-emerald-500"
+                />
+                <span className="text-xs text-slate-400">至</span>
+                <input
+                  type="date"
+                  aria-label="結束日期"
+                  value={rules.dateRange.to}
+                  onChange={(e) =>
+                    onChangeRules({
+                      ...rules,
+                      dateRange: { ...rules.dateRange, to: e.target.value },
+                    })
+                  }
+                  className="flex-1 h-8 px-2 text-xs font-mono-nums rounded-md border border-slate-200 dark:border-slate-800 bg-[#F6F7F9] dark:bg-[#0B0E11] text-slate-800 dark:text-slate-200 focus:outline-none focus:border-emerald-500"
+                />
+              </div>
+            )}
           </div>
         </div>
 

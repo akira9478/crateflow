@@ -141,7 +141,7 @@ export function QueuePlayerPanel({
             {playerMode === 'embed'
               ? 'Spotify 試聽播放器'
               : playerMode === 'ios_connect'
-                ? 'Spotify App 遙控模式 (iOS)'
+                ? 'Spotify App 連播（本機 / 跨裝置）'
                 : 'Web Playback SDK 連播'}
           </h2>
 
@@ -319,11 +319,20 @@ export function QueuePlayerPanel({
                 {!sdkReady && devices.length === 0 && (
                   <option value="">
                     {playerMode === 'ios_connect'
-                      ? '請先開啟手機 Spotify App 後點重新整理'
+                      ? '先開啟本機 Spotify App 再點重新整理'
                       : '正在連線播放器，或開啟 Spotify App 後點重新整理'}
                   </option>
                 )}
               </select>
+              {playerMode === 'ios_connect' && (
+                <a
+                  href="spotify://"
+                  title="開啟這台 iPad / iPhone 上的 Spotify App 以喚醒本機播放裝置"
+                  className="h-7 px-2 inline-flex items-center text-[11px] font-medium rounded border border-emerald-600/50 text-emerald-700 dark:text-emerald-400 hover:bg-emerald-500/10 whitespace-nowrap shrink-0"
+                >
+                  開 Spotify
+                </a>
+              )}
               <button
                 type="button"
                 onClick={onRefreshDevices}
