@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Check, Copy, ExternalLink, LogOut, X } from 'lucide-react';
+import { Check, ChevronDown, ChevronUp, Copy, ExternalLink, HelpCircle, LogOut, X } from 'lucide-react';
 import {
   getLastFmApiKey,
   getRedirectUri,
@@ -35,6 +35,7 @@ export function SpotifySettingsModal({
   const [tagProvider, setTagProvider] = useState<TagEnrichProvider>(() => getTagEnrichProvider());
   const [lastFmKey, setLastFmKey] = useState(() => getLastFmApiKey());
   const [copied, setCopied] = useState(false);
+  const [showGuide, setShowGuide] = useState(() => !isAuthenticated && !getSpotifyClientId());
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
@@ -108,7 +109,59 @@ export function SpotifySettingsModal({
           </button>
         </div>
 
-        <div className="p-5 space-y-4 text-xs">
+        <div className="p-5 space-y-4 text-xs max-h-[75vh] overflow-y-auto">
+          {/* Collapsible First-Time User Guide */}
+          <div className="rounded-md border border-slate-200 dark:border-slate-800 bg-[#F6F7F9] dark:bg-[#0B0E11] overflow-hidden">
+            <button
+              type="button"
+              onClick={() => setShowGuide((v) => !v)}
+              className="w-full px-3.5 py-2.5 flex items-center justify-between gap-2 text-left text-xs font-medium text-slate-800 dark:text-slate-100 hover:text-emerald-700 dark:hover:text-emerald-400 transition-colors cursor-pointer"
+            >
+              <span className="inline-flex items-center gap-1.5">
+                <HelpCircle className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                第一次使用？點我看 4 步驟取得免費 Spotify Client ID
+              </span>
+              {showGuide ? (
+                <ChevronUp className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+              ) : (
+                <ChevronDown className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+              )}
+            </button>
+
+            {showGuide && (
+              <div className="px-3.5 pb-3 pt-1 border-t border-slate-200/80 dark:border-slate-800/80 space-y-2 text-[11px] leading-relaxed text-slate-600 dark:text-slate-300">
+                <ol className="list-decimal list-inside space-y-1.5">
+                  <li>
+                    先點下方第 1 欄的「<strong className="text-slate-800 dark:text-slate-100">複製</strong>」取得你的 Redirect URI（結尾 <code className="px-1 rounded bg-slate-200/70 dark:bg-slate-800">/</code> 不可省略）。
+                  </li>
+                  <li>
+                    前往{' '}
+                    <a
+                      href="https://developer.spotify.com/dashboard"
+                      target="_blank"
+                      rel="noreferrer"
+                      className="text-emerald-700 dark:text-emerald-400 underline"
+                    >
+                      Spotify Developer Dashboard
+                    </a>{' '}
+                    登入後按 <strong className="text-slate-800 dark:text-slate-100">Create app</strong>，名稱隨填、貼上 Redirect URI 按 <strong className="text-slate-800 dark:text-slate-100">Add</strong>，勾選 <strong className="text-slate-800 dark:text-slate-100">Web API</strong> 與 <strong className="text-slate-800 dark:text-slate-100">Web Playback SDK</strong>，最後捲到最底下按 <strong className="text-slate-800 dark:text-slate-100">Save</strong>。
+                  </li>
+                  <li>
+                    進入該 App 的 <strong className="text-slate-800 dark:text-slate-100">Settings</strong>，複製 <strong className="text-slate-800 dark:text-slate-100">Client ID</strong>（不需 Client Secret），貼回下方第 2 欄。
+                  </li>
+                  <li>
+                    點右下角「<strong className="text-slate-800 dark:text-slate-100">彈窗登入 Spotify</strong>」（若彈窗被擋改點「整頁導向登入」）並同意授權即可。
+                  </li>
+                </ol>
+                <div className="pt-1.5 border-t border-slate-200/70 dark:border-slate-800/70 text-[11px] text-slate-500 dark:text-slate-400 space-y-0.5">
+                  <p>• 免費版帳號可同步曲庫、篩選與試聽；Spotify Premium 支援完整連播與卡拉 OK 即時歌詞。</p>
+                  <p>• 若出現 <code className="px-1 rounded bg-slate-200/70 dark:bg-slate-800">Not matching configuration</code>，請確認 Dashboard 的 Redirect URI 與下方完全一致且已按最底部的 Save。</p>
+                  <p>• iPhone / iPad 請先打開手機 Spotify App，再點右側播放器的裝置重新整理即可遙控連播。</p>
+                </div>
+              </div>
+            )}
+          </div>
+
           {/* Current Auth Status */}
           {isAuthenticated && (
             <div className="flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-md bg-emerald-500/10 border border-emerald-500/30">

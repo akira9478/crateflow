@@ -77,6 +77,7 @@ export function FilterMixTab({
   const [sortBy, setSortBy] = useState<SortKey>('added_desc');
   const [showMoreCategories, setShowMoreCategories] = useState(false);
   const [showMoreArtists, setShowMoreArtists] = useState(false);
+  const [showMoreTags, setShowMoreTags] = useState(false);
   const [showThresholdPanel, setShowThresholdPanel] = useState(false);
   const [savingPreset, setSavingPreset] = useState(false);
   const [presetName, setPresetName] = useState('');
@@ -148,6 +149,15 @@ export function FilterMixTab({
     });
   };
 
+  const toggleTag = (tag: string) => {
+    const current = rules.tags ?? [];
+    const exists = current.includes(tag);
+    onChangeRules({
+      ...rules,
+      tags: exists ? current.filter((t) => t !== tag) : [...current, tag],
+    });
+  };
+
   const handleSavePresetSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     const trimmed = presetName.trim();
@@ -161,6 +171,7 @@ export function FilterMixTab({
     rules.cultures.length > 0 ||
     rules.moods.length > 0 ||
     rules.artists.length > 0 ||
+    (rules.tags?.length ?? 0) > 0 ||
     rules.excludeLiked ||
     rules.searchQuery.trim().length > 0 ||
     rules.bpmRange[0] > DEFAULT_BPM_MIN ||
@@ -544,6 +555,59 @@ export function FilterMixTab({
             </div>
           </div>
         </div>
+
+        {/* Dynamic Genre & Tag Facets (Spotify + MusicBrainz + Custom Tags) */}
+        {result.tagFacets.length > 0 && (
+          <div className="space-y-2 pt-3 border-t border-slate-200/80 dark:border-slate-800/80">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                曲風與標籤（Spotify · MusicBrainz · 自訂，共 {result.tagFacets.length} 種）
+              </span>
+              {result.tagFacets.length > 14 && (
+                <button
+                  type="button"
+                  onClick={() => setShowMoreTags((v) => !v)}
+                  className="text-xs text-slate-500 hover:text-emerald-600 dark:hover:text-emerald-400 inline-flex items-center gap-0.5 whitespace-nowrap cursor-pointer"
+                >
+                  {showMoreTags
+                    ? '收合標籤清單'
+                    : `展開全部標籤 (+${result.tagFacets.length - 14})`}
+                  {showMoreTags ? (
+                    <ChevronUp className="w-3 h-3" />
+                  ) : (
+                    <ChevronDown className="w-3 h-3" />
+                  )}
+                </button>
+              )}
+            </div>
+            <div className="flex flex-wrap gap-1.5 max-h-48 overflow-y-auto pr-1">
+              {(showMoreTags ? result.tagFacets : result.tagFacets.slice(0, 14)).map((facet) => (
+                <button
+                  key={facet.value}
+                  type="button"
+                  disabled={facet.disabled}
+                  onClick={() => toggleTag(facet.value)}
+                  className={`px-2.5 py-1 text-xs font-medium rounded-md border transition-colors whitespace-nowrap shrink-0 flex items-center gap-1 ${
+                    facet.selected
+                      ? 'bg-emerald-700 dark:bg-emerald-600 text-white border-emerald-700 dark:border-emerald-600 cursor-pointer'
+                      : facet.disabled
+                        ? 'bg-slate-50 dark:bg-[#0B0E11] text-slate-400 dark:text-slate-600 border-slate-200/70 dark:border-slate-800/70 opacity-45 cursor-not-allowed'
+                        : 'bg-[#F6F7F9] dark:bg-[#0B0E11] text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-800 hover:border-emerald-500/70 cursor-pointer'
+                  }`}
+                >
+                  <span className="max-w-[160px] truncate">{facet.value}</span>
+                  <span
+                    className={`font-mono-nums text-[11px] ${
+                      facet.selected ? 'text-emerald-100' : 'text-slate-400 dark:text-slate-500'
+                    }`}
+                  >
+                    ({facet.count})
+                  </span>
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
 
         {/* Favorite Artists Row */}
         {result.artistFacets.length > 0 && (

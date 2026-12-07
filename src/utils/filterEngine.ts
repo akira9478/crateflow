@@ -18,6 +18,7 @@ export function createDefaultFilterRules(sourceIds: string[]): FilterRules {
     cultures: [],
     moods: [],
     artists: [],
+    tags: [],
     bpmRange: [DEFAULT_BPM_MIN, DEFAULT_BPM_MAX],
     dateRange: { from: '', to: '' },
     excludeLiked: false,
@@ -39,6 +40,7 @@ export interface FilterComputationResult {
   cultureFacets: FacetItem<CultureCategory>[];
   moodFacets: FacetItem<MoodCategory>[];
   artistFacets: FacetItem<string>[];
+  tagFacets: FacetItem<string>[];
 }
 
 function matchesSearch(track: TrackMaster, query: string): boolean {
@@ -139,6 +141,20 @@ export function computeFilteredLibrary(
   const selectedCultures = new Set(rules.cultures);
   const selectedMoods = new Set(rules.moods);
   const selectedArtists = new Set(rules.artists);
+  const selectedTags = new Set(rules.tags ?? []);
+
+  const getTrackTags = (t: TrackMaster): string[] => {
+    const unique = new Set<string>();
+    for (const g of t.rawGenres || []) {
+      const clean = g.trim().toLowerCase();
+      if (clean) unique.add(clean);
+    }
+    for (const ct of t.customTags || []) {
+      const clean = ct.trim();
+      if (clean) unique.add(`#${clean}`);
+    }
+    return Array.from(unique);
+  };
 
   const matchCulture = (t: TrackMaster) =>
     selectedCultures.size === 0 || selectedCultures.has(t.normalizedCulture);
@@ -146,11 +162,14 @@ export function computeFilteredLibrary(
     selectedMoods.size === 0 || selectedMoods.has(t.moodCategory);
   const matchArtist = (t: TrackMaster) =>
     selectedArtists.size === 0 || t.artists.some((a) => selectedArtists.has(a));
+  const matchTag = (tags: string[]) =>
+    selectedTags.size === 0 || tags.some((tag) => selectedTags.has(tag));
 
   // Pool totals (for stable sorting and threshold checking)
   const culturePoolTotals = new Map<CultureCategory, number>();
   const moodPoolTotals = new Map<MoodCategory, number>();
   const artistPoolTotals = new Map<string, number>();
+  const tagPoolTotals = new Map<string, number>();
 
   for (const e of poolEntries) {
     culturePoolTotals.set(
@@ -164,33 +183,44 @@ export function computeFilteredLibrary(
     for (const artist of e.track.artists) {
       artistPoolTotals.set(artist, (artistPoolTotals.get(artist) ?? 0) + 1);
     }
+    for (const tag of getTrackTags(e.track)) {
+      tagPoolTotals.set(tag, (tagPoolTotals.get(tag) ?? 0) + 1);
+    }
   }
 
   // Intersection counts excluding own dimension
   const cultureCounts = new Map<CultureCategory, number>();
   const moodCounts = new Map<MoodCategory, number>();
   const artistCounts = new Map<string, number>();
+  const tagCounts = new Map<string, number>();
 
   const filteredEntries: PoolTrackEntry[] = [];
 
   for (const entry of baseEntries) {
     const t = entry.track;
+    const tTags = getTrackTags(t);
     const okC = matchCulture(t);
     const okM = matchMood(t);
     const okA = matchArtist(t);
+    const okT = matchTag(tTags);
 
-    if (okM && okA) {
+    if (okM && okA && okT) {
       cultureCounts.set(t.normalizedCulture, (cultureCounts.get(t.normalizedCulture) ?? 0) + 1);
     }
-    if (okC && okA) {
+    if (okC && okA && okT) {
       moodCounts.set(t.moodCategory, (moodCounts.get(t.moodCategory) ?? 0) + 1);
     }
-    if (okC && okM) {
+    if (okC && okM && okT) {
       for (const artist of t.artists) {
         artistCounts.set(artist, (artistCounts.get(artist) ?? 0) + 1);
       }
     }
     if (okC && okM && okA) {
+      for (const tag of tTags) {
+        tagCounts.set(tag, (tagCounts.get(tag) ?? 0) + 1);
+      }
+    }
+    if (okC && okM && okA && okT) {
       filteredEntries.push(entry);
     }
   }
@@ -235,12 +265,27 @@ export function computeFilteredLibrary(
     })
     .sort((a, b) => b.count - a.count || b.totalInPool - a.totalInPool || a.value.localeCompare(b.value));
 
+  const tagFacets: FacetItem<string>[] = Array.from(tagPoolTotals.entries())
+    .map(([tag, totalInPool]) => {
+      const count = tagCounts.get(tag) ?? 0;
+      const selected = selectedTags.has(tag);
+      return {
+        value: tag,
+        count,
+        totalInPool,
+        selected,
+        disabled: !selected && count === 0,
+      };
+    })
+    .sort((a, b) => b.count - a.count || b.totalInPool - a.totalInPool || a.value.localeCompare(b.value));
+
   return {
     poolEntries,
     filteredEntries,
     cultureFacets,
     moodFacets,
     artistFacets,
+    tagFacets,
   };
 }
 

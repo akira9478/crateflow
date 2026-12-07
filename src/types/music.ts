@@ -75,6 +75,7 @@ export interface FilterRules {
   cultures: CultureCategory[];
   moods: MoodCategory[];
   artists: string[];
+  tags: string[];
   bpmRange: [number, number];
   dateRange: {
     from: string; // YYYY-MM-DD or ''
