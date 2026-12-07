@@ -1,0 +1,402 @@
+import type {
+  SourceIndex,
+  SpotifyDevice,
+  SpotifyUserProfile,
+  TopTrackRange,
+  TrackMaster,
+} from '../types/music';
+import { classifyCulture, classifyMood } from '../utils/classifier';
+import { getValidAccessToken, refreshSpotifyToken } from './spotifyAuth';
+
+const SPOTIFY_API_BASE = 'https://api.spotify.com/v1';
+
+interface RawSpotifyArtist {
+  id: string;
+  name: string;
+}
+
+interface RawSpotifyTrack {
+  id: string;
+  uri: string;
+  name: string;
+  artists: RawSpotifyArtist[];
+  album?: {
+    name?: string;
+    release_date?: string;
+    images?: { url: string; width?: number }[];
+  };
+  popularity?: number;
+  duration_ms?: number;
+  is_local?: boolean;
+}
+
+async function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+export async function spotifyFetch<T>(
+  endpoint: string,
+  options: RequestInit = {},
+  retryAttempt = 0
+): Promise<T> {
+  const token = await getValidAccessToken();
+  const url = endpoint.startsWith('http') ? endpoint : `${SPOTIFY_API_BASE}${endpoint}`;
+
+  const res = await fetch(url, {
+    ...options,
+    headers: {
+      Authorization: `Bearer ${token}`,
+      'Content-Type': 'application/json',
+      ...(options.headers || {}),
+    },
+  });
+
+  if (res.status === 401 && retryAttempt === 0) {
+    await refreshSpotifyToken();
+    return spotifyFetch<T>(endpoint, options, 1);
+  }
+
+  if (res.status === 429 && retryAttempt < 3) {
+    const retryAfterSec = Number(res.headers.get('Retry-After') || '2');
+    await sleep(Math.min(retryAfterSec, 10) * 1000);
+    return spotifyFetch<T>(endpoint, options, retryAttempt + 1);
+  }
+
+  if (res.status === 204) {
+    return undefined as T;
+  }
+
+  const text = await res.text();
+  if (!res.ok) {
+    let message = `Spotify API 錯誤 (${res.status})`;
+    try {
+      const parsed = JSON.parse(text);
+      if (parsed?.error?.message) {
+        message = parsed.error.message;
+      }
+    } catch {
+      // ignore parse error
+    }
+    throw new Error(message);
+  }
+
+  return (text ? JSON.parse(text) : undefined) as T;
+}
+
+function parseReleaseYear(releaseDate?: string): number {
+  if (!releaseDate) return 0;
+  const year = Number(releaseDate.slice(0, 4));
+  return Number.isFinite(year) ? year : 0;
+}
+
+function mapRawTrackToMaster(
+  raw: RawSpotifyTrack,
+  existing?: TrackMaster
+): TrackMaster {
+  const artists = (raw.artists || []).map((a) => a.name).filter(Boolean);
+  const artistIds = (raw.artists || []).map((a) => a.id).filter(Boolean);
+  const albumName = raw.album?.name || '';
+  const images = raw.album?.images || [];
+  const cover = images[1]?.url || images[0]?.url || existing?.cover || '';
+  const releaseYear = parseReleaseYear(raw.album?.release_date) || existing?.releaseYear || 0;
+
+  if (existing) {
+    // Preserve enriched audio, genres, manual tags, and enrichStatus (data-source decoupling)
+    return {
+      ...existing,
+      name: raw.name || existing.name,
+      artists: artists.length ? artists : existing.artists,
+      artistIds: artistIds.length ? artistIds : existing.artistIds,
+      albumName: albumName || existing.albumName,
+      cover,
+      releaseYear,
+      popularity: raw.popularity ?? existing.popularity,
+      durationMs: raw.duration_ms ?? existing.durationMs,
+    };
+  }
+
+  return {
+    id: raw.id,
+    uri: raw.uri || `spotify:track:${raw.id}`,
+    name: raw.name,
+    artists,
+    artistIds,
+    albumName,
+    cover,
+    releaseYear,
+    popularity: raw.popularity ?? 0,
+    durationMs: raw.duration_ms,
+    audio: null,
+    rawGenres: [],
+    normalizedCulture: classifyCulture([], artists, raw.name, albumName, null),
+    moodCategory: classifyMood(null, raw.name, albumName),
+    customTags: [],
+    enrichStatus: 0,
+    updatedAt: Date.now(),
+  };
+}
+
+export async function fetchCurrentUserProfile(): Promise<SpotifyUserProfile> {
+  return spotifyFetch<SpotifyUserProfile>('/me');
+}
+
+/**
+ * Incremental Sync of Spotify Liked Songs (GET /v1/me/tracks?limit=50).
+ * Stops pagination as soon as an already-synced track.id in liked_songs is encountered.
+ */
+export async function syncLikedSongsIncremental(
+  existingSource: SourceIndex | undefined,
+  existingTrackMap: Map<string, TrackMaster>,
+  options: {
+    fullResync?: boolean;
+    onProgress?: (info: { fetched: number; total: number; newlyAdded: number }) => void;
+  } = {}
+): Promise<{
+  source: SourceIndex;
+  upsertedTracks: TrackMaster[];
+  newlyAddedCount: number;
+  stoppedEarly: boolean;
+}> {
+  const existingSet = new Set(existingSource?.trackIds ?? []);
+  const newOrderedIds: string[] = [];
+  const addedDates: Record<string, string> = { ...(existingSource?.addedDates ?? {}) };
+  const upsertedMap = new Map<string, TrackMaster>();
+
+  let offset = 0;
+  const limit = 50;
+  let total = 0;
+  let stoppedEarly = false;
+  let newlyAddedCount = 0;
+
+  while (true) {
+    const page = await spotifyFetch<{
+      items: { added_at: string; track: RawSpotifyTrack | null }[];
+      total: number;
+      next: string | null;
+    }>(`/me/tracks?limit=${limit}&offset=${offset}`);
+
+    total = page.total;
+    if (!page.items || page.items.length === 0) break;
+
+    let hitExisting = false;
+    for (const item of page.items) {
+      const raw = item.track;
+      if (!raw || !raw.id || raw.is_local) continue;
+
+      if (!options.fullResync && existingSet.has(raw.id)) {
+        hitExisting = true;
+        stoppedEarly = true;
+        break;
+      }
+
+      newOrderedIds.push(raw.id);
+      if (item.added_at) {
+        addedDates[raw.id] = item.added_at;
+      }
+      const mapped = mapRawTrackToMaster(raw, existingTrackMap.get(raw.id));
+      upsertedMap.set(mapped.id, mapped);
+      if (!existingSet.has(raw.id)) {
+        newlyAddedCount++;
+      }
+    }
+
+    options.onProgress?.({
+      fetched: offset + page.items.length,
+      total,
+      newlyAdded: newlyAddedCount,
+    });
+
+    if (hitExisting || !page.next) break;
+    offset += limit;
+  }
+
+  // Merge newly synced IDs in front of preserved historical IDs (deduped)
+  const mergedIds: string[] = [];
+  const seen = new Set<string>();
+  const combinedList = options.fullResync
+    ? newOrderedIds
+    : [...newOrderedIds, ...(existingSource?.trackIds ?? [])];
+
+  for (const id of combinedList) {
+    if (!seen.has(id)) {
+      seen.add(id);
+      mergedIds.push(id);
+    }
+  }
+
+  const source: SourceIndex = {
+    sourceId: 'liked_songs',
+    name: '我的已按讚歌曲',
+    type: 'liked',
+    trackIds: mergedIds,
+    addedDates,
+    lastSyncedAt: Date.now(),
+  };
+
+  return {
+    source,
+    upsertedTracks: Array.from(upsertedMap.values()),
+    newlyAddedCount,
+    stoppedEarly,
+  };
+}
+
+/**
+ * Extracts Spotify Playlist ID from URL, URI, or bare ID.
+ */
+export function parseSpotifyPlaylistId(input: string): string | null {
+  const trimmed = input.trim();
+  if (!trimmed) return null;
+
+  const urlMatch = trimmed.match(/playlist\/([A-Za-z0-9]+)/);
+  if (urlMatch) return urlMatch[1];
+
+  const uriMatch = trimmed.match(/spotify:playlist:([A-Za-z0-9]+)/);
+  if (uriMatch) return uriMatch[1];
+
+  if (/^[A-Za-z0-9]{15,32}$/.test(trimmed)) {
+    return trimmed;
+  }
+
+  return null;
+}
+
+/**
+ * Imports any public or private Spotify playlist into tracks_master & sources_index.
+ */
+export async function importSpotifyPlaylist(
+  urlOrId: string,
+  existingTrackMap: Map<string, TrackMaster>,
+  onProgress?: (info: { fetched: number; total: number }) => void
+): Promise<{
+  source: SourceIndex;
+  upsertedTracks: TrackMaster[];
+}> {
+  const playlistId = parseSpotifyPlaylistId(urlOrId);
+  if (!playlistId) {
+    throw new Error('無法辨識歌單連結或 ID，請貼上完整的 Spotify 歌單 URL');
+  }
+
+  const meta = await spotifyFetch<{ id: string; name: string }>(
+    `/playlists/${playlistId}?fields=id,name`
+  );
+
+  const trackIds: string[] = [];
+  const seen = new Set<string>();
+  const addedDates: Record<string, string> = {};
+  const upsertedMap = new Map<string, TrackMaster>();
+
+  let offset = 0;
+  const limit = 100;
+
+  while (true) {
+    const page = await spotifyFetch<{
+      items: { added_at?: string; track: RawSpotifyTrack | null }[];
+      total: number;
+      next: string | null;
+    }>(
+      `/playlists/${playlistId}/tracks?limit=${limit}&offset=${offset}&fields=total,next,items(added_at,track(id,uri,name,popularity,duration_ms,is_local,artists(id,name),album(name,release_date,images)))`
+    );
+
+    if (!page.items || page.items.length === 0) break;
+
+    for (const item of page.items) {
+      const raw = item.track;
+      if (!raw || !raw.id || raw.is_local) continue;
+
+      if (!seen.has(raw.id)) {
+        seen.add(raw.id);
+        trackIds.push(raw.id);
+      }
+      if (item.added_at) {
+        addedDates[raw.id] = item.added_at;
+      }
+      const mapped = mapRawTrackToMaster(raw, existingTrackMap.get(raw.id));
+      upsertedMap.set(mapped.id, mapped);
+    }
+
+    onProgress?.({
+      fetched: Math.min(offset + page.items.length, page.total),
+      total: page.total,
+    });
+
+    if (!page.next) break;
+    offset += limit;
+  }
+
+  const source: SourceIndex = {
+    sourceId: playlistId,
+    name: meta.name || `匯入歌單 (${playlistId.slice(0, 6)})`,
+    type: 'playlist',
+    trackIds,
+    addedDates,
+    lastSyncedAt: Date.now(),
+  };
+
+  return {
+    source,
+    upsertedTracks: Array.from(upsertedMap.values()),
+  };
+}
+
+/**
+ * Fetches personal top tracks for short_term (4 weeks), medium_term (6 months), or long_term (all time).
+ */
+export async function fetchUserTopTracks(
+  timeRange: TopTrackRange,
+  existingTrackMap: Map<string, TrackMaster>
+): Promise<TrackMaster[]> {
+  const res = await spotifyFetch<{ items: RawSpotifyTrack[] }>(
+    `/me/top/tracks?time_range=${timeRange}&limit=50`
+  );
+  return (res.items || [])
+    .filter((t) => t && t.id && !t.is_local)
+    .map((raw) => mapRawTrackToMaster(raw, existingTrackMap.get(raw.id)));
+}
+
+// --- Playback / Connect Controls ---
+
+export async function getSpotifyDevices(): Promise<SpotifyDevice[]> {
+  const res = await spotifyFetch<{ devices: SpotifyDevice[] }>('/me/player/devices');
+  return res.devices || [];
+}
+
+export async function playTrackUriOnSpotify(
+  trackUri: string,
+  deviceId?: string | null
+): Promise<void> {
+  const qs = deviceId ? `?device_id=${encodeURIComponent(deviceId)}` : '';
+  await spotifyFetch(`/me/player/play${qs}`, {
+    method: 'PUT',
+    body: JSON.stringify({ uris: [trackUri] }),
+  });
+}
+
+export async function pauseSpotifyPlayback(deviceId?: string | null): Promise<void> {
+  const qs = deviceId ? `?device_id=${encodeURIComponent(deviceId)}` : '';
+  await spotifyFetch(`/me/player/pause${qs}`, { method: 'PUT' });
+}
+
+export async function resumeSpotifyPlayback(deviceId?: string | null): Promise<void> {
+  const qs = deviceId ? `?device_id=${encodeURIComponent(deviceId)}` : '';
+  await spotifyFetch(`/me/player/play${qs}`, { method: 'PUT' });
+}
+
+export async function getCurrentPlaybackState(): Promise<{
+  is_playing: boolean;
+  progress_ms: number | null;
+  item: { id: string; duration_ms: number } | null;
+  device?: SpotifyDevice;
+} | null> {
+  try {
+    const res = await spotifyFetch<{
+      is_playing: boolean;
+      progress_ms: number | null;
+      item: { id: string; duration_ms: number } | null;
+      device?: SpotifyDevice;
+    }>('/me/player');
+    return res ?? null;
+  } catch {
+    return null;
+  }
+}
