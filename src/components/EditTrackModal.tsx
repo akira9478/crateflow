@@ -16,7 +16,7 @@ interface EditTrackModalProps {
 }
 
 export function EditTrackModal({ track, onClose, onSave }: EditTrackModalProps) {
-  const [culture, setCulture] = useState<CultureCategory>(track?.normalizedCulture ?? '歐美');
+  const [culture, setCulture] = useState<CultureCategory>(track?.normalizedCulture ?? '未分類');
   const [mood, setMood] = useState<MoodCategory>(track?.moodCategory ?? '輕快 / 律動');
   const [customTags, setCustomTags] = useState<string[]>(track?.customTags ?? []);
   const [tagInput, setTagInput] = useState('');

@@ -1,4 +1,4 @@
-export type CultureCategory = '日系' | '華語' | '韓系' | '歐美' | '純器樂';
+export type CultureCategory = '日系' | '華語' | '韓系' | '歐美' | '純器樂' | '未分類';
 
 export type MoodCategory =
   | '高燃 / 運動'
@@ -12,6 +12,7 @@ export const CULTURE_CATEGORIES: CultureCategory[] = [
   '韓系',
   '歐美',
   '純器樂',
+  '未分類',
 ];
 
 export const MOOD_CATEGORIES: MoodCategory[] = [

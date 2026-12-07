@@ -100,6 +100,56 @@ function classifyMood(audio, trackName, albumName) {
   return '輕快 / 律動';
 }
 
+const WESTERN_EXPLICIT_KW = [
+  'western',
+  'american',
+  'british',
+  'uk pop',
+  'uk rock',
+  'uk hip hop',
+  'canadian',
+  'australian',
+  'european',
+  'french',
+  'german',
+  'swedish',
+  'latin',
+  'britpop',
+];
+const WESTERN_GENRE_KW = [
+  'pop',
+  'rock',
+  'hip hop',
+  'rap',
+  'r&b',
+  'soul',
+  'country',
+  'folk',
+  'metal',
+  'punk',
+  'indie',
+  'alternative',
+  'electronic',
+  'edm',
+  'house',
+  'techno',
+  'synthwave',
+  'jazz',
+  'blues',
+  'disco',
+  'funk',
+  'reggae',
+  'grunge',
+  'shoegaze',
+  'singer-songwriter',
+];
+const WESTERN_COUNTRY_CODES = new Set([
+  'US', 'GB', 'CA', 'AU', 'NZ', 'IE', 'SE', 'NO', 'DK', 'FI',
+  'DE', 'FR', 'NL', 'BE', 'IT', 'ES', 'PT', 'AT', 'CH', 'BR',
+  'MX', 'AR', 'CO', 'PR', 'JM', 'ZA', 'IS', 'PL',
+]);
+const MANDOPOP_COUNTRY_CODES = new Set(['TW', 'HK', 'CN', 'MO', 'SG']);
+
 function classifyCulture(rawGenres, artists, trackName, albumName, audio) {
   const joinedTags = (rawGenres || []).map((g) => String(g).toLowerCase()).join(' | ');
   const textSample = `${(artists || []).join(' ')} ${trackName || ''} ${albumName || ''}`;
@@ -123,10 +173,17 @@ function classifyCulture(rawGenres, artists, trackName, albumName, audio) {
   if (MANDOPOP_KW.some((kw) => joinedTags.includes(kw))) {
     return '華語';
   }
-  if (CJK_RE.test(textSample) && !KANA_RE.test(textSample) && !HANGUL_RE.test(textSample)) {
-    return '華語';
+  if (WESTERN_EXPLICIT_KW.some((kw) => joinedTags.includes(kw))) {
+    return '歐美';
   }
-  return '歐美';
+  if (
+    (rawGenres || []).length > 0 &&
+    !CJK_RE.test(textSample) &&
+    WESTERN_GENRE_KW.some((kw) => joinedTags.includes(kw))
+  ) {
+    return '歐美';
+  }
+  return '未分類';
 }
 
 // --- Worker IndexedDB Access ---
@@ -304,47 +361,77 @@ async function fetchMusicBrainzJson(url) {
   return null;
 }
 
+function countryToCultureTag(countryCode, areaName) {
+  const code = String(countryCode || '').toUpperCase();
+  const area = String(areaName || '').toLowerCase();
+  if (code === 'JP' || area.includes('japan')) return 'japanese';
+  if (code === 'KR' || area.includes('korea')) return 'korean';
+  if (
+    MANDOPOP_COUNTRY_CODES.has(code) ||
+    area.includes('taiwan') ||
+    area.includes('hong kong') ||
+    area.includes('china')
+  ) {
+    return 'mandopop';
+  }
+  if (WESTERN_COUNTRY_CODES.has(code)) return 'western';
+  return '';
+}
+
 async function fetchMusicBrainzTags(artist, trackName) {
   const cleanArtist = sanitizeLuceneTerm(artist);
   const cleanTrack = sanitizeLuceneTerm(trackName);
-  if (!cleanArtist && !cleanTrack) return [];
+  if (!cleanArtist && !cleanTrack) return { tags: [], madeNetworkCall: false };
 
+  let madeNetworkCall = false;
   try {
-    const queryParts = [];
-    if (cleanTrack) queryParts.push(`recording:"${cleanTrack}"`);
-    if (cleanArtist) queryParts.push(`artist:"${cleanArtist}"`);
-    const recUrl = `https://musicbrainz.org/ws/2/recording?query=${encodeURIComponent(
-      queryParts.join(' AND ')
-    )}&fmt=json&limit=3`;
-    const recData = await fetchMusicBrainzJson(recUrl);
-    const recordings = Array.isArray(recData?.recordings) ? recData.recordings : [];
-    const gathered = [];
-    for (const rec of recordings) {
-      if (Array.isArray(rec?.tags)) {
-        gathered.push(...rec.tags);
-      }
-    }
-    const recTags = normalizeTagList(gathered);
-    if (recTags.length > 0) return recTags;
-
-    // Fallback to artist-level tags (cached per artist during worker session)
+    // 1. Artist-first lookup (supports localized aliases like 愛謬 -> あいみょん, returns country + tags, cached per artist)
     if (cleanArtist) {
       const cacheKey = cleanArtist.toLowerCase();
       if (musicBrainzArtistTagCache.has(cacheKey)) {
-        return musicBrainzArtistTagCache.get(cacheKey);
+        const cached = musicBrainzArtistTagCache.get(cacheKey);
+        if (cached.length > 0) return { tags: cached, madeNetworkCall: false };
+      } else {
+        madeNetworkCall = true;
+        const artQuery = `artist:"${cleanArtist}" OR alias:"${cleanArtist}"`;
+        const artUrl = `https://musicbrainz.org/ws/2/artist?query=${encodeURIComponent(
+          artQuery
+        )}&fmt=json&limit=3`;
+        const artData = await fetchMusicBrainzJson(artUrl);
+        const topArtist = Array.isArray(artData?.artists) ? artData.artists[0] : null;
+        const artTags = normalizeTagList(topArtist?.tags);
+        const countryTag = countryToCultureTag(topArtist?.country, topArtist?.area?.name);
+        const combined = countryTag
+          ? Array.from(new Set([countryTag, ...artTags]))
+          : artTags;
+        musicBrainzArtistTagCache.set(cacheKey, combined);
+        if (combined.length > 0) return { tags: combined, madeNetworkCall: true };
       }
-      await sleep(1100);
-      const artUrl = `https://musicbrainz.org/ws/2/artist?query=${encodeURIComponent(
-        `artist:"${cleanArtist}"`
-      )}&fmt=json&limit=1`;
-      const artData = await fetchMusicBrainzJson(artUrl);
-      const artTags = normalizeTagList(artData?.artists?.[0]?.tags);
-      musicBrainzArtistTagCache.set(cacheKey, artTags);
-      return artTags;
     }
-    return [];
+
+    // 2. Fallback to recording-level tags when artist query yielded nothing
+    if (cleanTrack) {
+      if (madeNetworkCall) await sleep(1100);
+      madeNetworkCall = true;
+      const queryParts = [`recording:"${cleanTrack}"`];
+      if (cleanArtist) queryParts.push(`artist:"${cleanArtist}"`);
+      const recUrl = `https://musicbrainz.org/ws/2/recording?query=${encodeURIComponent(
+        queryParts.join(' AND ')
+      )}&fmt=json&limit=3`;
+      const recData = await fetchMusicBrainzJson(recUrl);
+      const recordings = Array.isArray(recData?.recordings) ? recData.recordings : [];
+      const gathered = [];
+      for (const rec of recordings) {
+        if (Array.isArray(rec?.tags)) {
+          gathered.push(...rec.tags);
+        }
+      }
+      return { tags: normalizeTagList(gathered), madeNetworkCall: true };
+    }
+
+    return { tags: [], madeNetworkCall };
   } catch {
-    return [];
+    return { tags: [], madeNetworkCall };
   }
 }
 
@@ -590,11 +677,18 @@ async function runEnrichmentPipeline() {
           const startTs = Date.now();
           let madeNetworkCall = false;
 
-          if ((track.rawGenres || []).length === 0) {
-            madeNetworkCall = true;
-            const newTags = await fetchMusicBrainzTags(track.artists?.[0] || '', track.name);
-            if (newTags.length > 0) {
-              track.rawGenres = Array.from(new Set([...(track.rawGenres || []), ...newTags]));
+          const currentCulture = classifyCulture(
+            track.rawGenres,
+            track.artists,
+            track.name,
+            track.albumName,
+            track.audio
+          );
+          if ((track.rawGenres || []).length === 0 || currentCulture === '未分類') {
+            const mbRes = await fetchMusicBrainzTags(track.artists?.[0] || '', track.name);
+            madeNetworkCall = mbRes.madeNetworkCall;
+            if (mbRes.tags.length > 0) {
+              track.rawGenres = Array.from(new Set([...(track.rawGenres || []), ...mbRes.tags]));
             }
           }
           track.moodCategory = classifyMood(track.audio, track.name, track.albumName);

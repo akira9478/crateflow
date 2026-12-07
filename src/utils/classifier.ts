@@ -143,8 +143,54 @@ const INSTRUMENTAL_KEYWORDS = [
   'study beats',
 ];
 
+const WESTERN_EXPLICIT_KEYWORDS = [
+  'western',
+  'american',
+  'british',
+  'uk pop',
+  'uk rock',
+  'uk hip hop',
+  'canadian',
+  'australian',
+  'european',
+  'french',
+  'german',
+  'swedish',
+  'latin',
+  'britpop',
+];
+
+const WESTERN_GENRE_KEYWORDS = [
+  'pop',
+  'rock',
+  'hip hop',
+  'rap',
+  'r&b',
+  'soul',
+  'country',
+  'folk',
+  'metal',
+  'punk',
+  'indie',
+  'alternative',
+  'electronic',
+  'edm',
+  'house',
+  'techno',
+  'synthwave',
+  'jazz',
+  'blues',
+  'disco',
+  'funk',
+  'reggae',
+  'grunge',
+  'shoegaze',
+  'singer-songwriter',
+];
+
 /**
- * Section 5: Normalize genres, tags, audio & script cues into 5 cultures.
+ * Section 5: Normalize genres, tags, audio & script cues into cultures.
+ * Never forces a guess when only ambiguous Spotify metadata (e.g. Hanzi/Kanji without tags) is present.
  */
 export function classifyCulture(
   rawGenres: string[],
@@ -171,22 +217,32 @@ export function classifyCulture(
     }
   }
 
+  // Unambiguous Japanese tags or Kana script
   if (JAPANESE_KEYWORDS.some((kw) => joinedTags.includes(kw)) || KANA_RE.test(textSample)) {
     return '日系';
   }
 
+  // Unambiguous Korean tags or Hangul script
   if (KOREAN_KEYWORDS.some((kw) => joinedTags.includes(kw)) || HANGUL_RE.test(textSample)) {
     return '韓系';
   }
 
+  // Explicit Mandopop / Cantopop / C-pop tags (never guess from bare Hanzi/Kanji alone)
   if (MANDOPOP_KEYWORDS.some((kw) => joinedTags.includes(kw))) {
     return '華語';
   }
 
-  // Script fallback when genres are empty: CJK without Kana/Hangul -> 華語
-  if (CJK_RE.test(textSample) && !KANA_RE.test(textSample) && !HANGUL_RE.test(textSample)) {
-    return '華語';
+  // Explicit Western origin tags, or Western genres on non-CJK text
+  if (WESTERN_EXPLICIT_KEYWORDS.some((kw) => joinedTags.includes(kw))) {
+    return '歐美';
+  }
+  if (
+    rawGenres.length > 0 &&
+    !CJK_RE.test(textSample) &&
+    WESTERN_GENRE_KEYWORDS.some((kw) => joinedTags.includes(kw))
+  ) {
+    return '歐美';
   }
 
-  return '歐美';
+  return '未分類';
 }

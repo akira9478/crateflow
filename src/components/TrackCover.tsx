@@ -15,6 +15,7 @@ const CULTURE_ACCENT_BG: Record<CultureCategory, string> = {
   韓系: 'from-sky-500/20 to-slate-800/40 text-sky-700 dark:text-sky-300',
   歐美: 'from-emerald-500/20 to-slate-800/40 text-emerald-700 dark:text-emerald-300',
   純器樂: 'from-slate-500/25 to-slate-800/40 text-slate-700 dark:text-slate-300',
+  未分類: 'from-zinc-400/20 to-slate-700/30 text-slate-600 dark:text-slate-400',
 };
 
 const SIZE_CLASS: Record<'sm' | 'md' | 'lg', string> = {
@@ -23,7 +24,7 @@ const SIZE_CLASS: Record<'sm' | 'md' | 'lg', string> = {
   lg: 'w-12 h-12 rounded-lg',
 };
 
-export function TrackCover({ src, title, culture = '歐美', size = 'md' }: TrackCoverProps) {
+export function TrackCover({ src, title, culture = '未分類', size = 'md' }: TrackCoverProps) {
   const [failed, setFailed] = useState(false);
 
   if (src && !failed) {

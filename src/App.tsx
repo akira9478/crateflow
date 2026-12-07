@@ -66,6 +66,7 @@ import type {
   TopTrackRange,
   TrackMaster,
 } from './types/music';
+import { classifyCulture } from './utils/classifier';
 import { computeFilteredLibrary, createDefaultFilterRules } from './utils/filterEngine';
 
 interface ToastMessage {
@@ -293,7 +294,13 @@ export default function App() {
     [tracks]
   );
   const missingTagOrAudioCount = useMemo(
-    () => tracks.filter((t) => (t.rawGenres || []).length === 0 || !t.audio).length,
+    () =>
+      tracks.filter(
+        (t) =>
+          (t.rawGenres || []).length === 0 ||
+          !t.audio ||
+          t.normalizedCulture === '未分類'
+      ).length,
     [tracks]
   );
 
@@ -684,9 +691,22 @@ export default function App() {
   const handleReEnrichIncomplete = async () => {
     if (enrichProgress.running) return;
     const toReset: TrackMaster[] = tracks
-      .filter((t) => (t.rawGenres || []).length === 0 || !t.audio)
+      .filter(
+        (t) =>
+          (t.rawGenres || []).length === 0 ||
+          !t.audio ||
+          t.normalizedCulture === '未分類'
+      )
       .map((t) => ({
         ...t,
+        // Immediately re-evaluate with strict non-guessing classifier so old forced guesses become 未分類
+        normalizedCulture: classifyCulture(
+          t.rawGenres || [],
+          t.artists || [],
+          t.name || '',
+          t.albumName || '',
+          t.audio
+        ),
         // Keep existing audio features when only genres are missing (status 1 skips ReccoBeats)
         enrichStatus: t.audio ? 1 : 0,
       }));
