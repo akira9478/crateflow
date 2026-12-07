@@ -344,6 +344,8 @@ export default function App() {
   const trackMapRef = useRef(trackMap);
   trackMapRef.current = trackMap;
   const playerPlayUrisRef = useRef<(uris: string[]) => Promise<boolean>>(async () => false);
+  // Only push a fresh queue order on track change if the user explicitly edited the queue mid-playback
+  const queueOrderDirtyRef = useRef(false);
 
   const buildUpcomingUris = useCallback(
     (trackIds: string[], startIndex: number, map: Map<string, TrackMaster> = trackMapRef.current) => {
@@ -378,23 +380,48 @@ export default function App() {
       const curId = curQ.trackIds[curQ.currentIndex];
       if (rawTrackId === curId || (linkedFromId && linkedFromId === curId)) return;
 
+      const findInQueue = (startFrom: number): number => {
+        for (let i = startFrom; i < curQ.trackIds.length; i++) {
+          const id = curQ.trackIds[i];
+          if (id === rawTrackId || (linkedFromId && id === linkedFromId)) return i;
+        }
+        return -1;
+      };
+
       const nextIdx = curQ.currentIndex + 1;
       const expectedNextId = curQ.trackIds[nextIdx];
-      if (!expectedNextId) return;
 
-      // Case A: Spotify natively advanced to our exact next queued track -> just sync UI index
-      if (rawTrackId === expectedNextId || (linkedFromId && linkedFromId === expectedNextId)) {
+      // Case A: User explicitly reordered / inserted Play Next / shuffled mid-playback -> enforce new next track
+      if (
+        queueOrderDirtyRef.current &&
+        expectedNextId &&
+        rawTrackId !== expectedNextId &&
+        linkedFromId !== expectedNextId
+      ) {
+        queueOrderDirtyRef.current = false;
         updateQueueState((prev) => ({ ...prev, currentIndex: nextIdx }));
+        const freshUris = buildUpcomingUris(curQ.trackIds, nextIdx);
+        if (freshUris.length > 0) {
+          playerPlayUrisRef.current(freshUris).catch(() => {});
+        }
         return;
       }
 
-      // Case B: User reordered / inserted Play Next after playback began (or Spotify Autoplay kicked in)
-      // -> advance to our updated expectedNextId and push the fresh upcoming queue to Spotify
-      updateQueueState((prev) => ({ ...prev, currentIndex: nextIdx }));
-      const freshUris = buildUpcomingUris(curQ.trackIds, nextIdx);
-      if (freshUris.length > 0) {
-        playerPlayUrisRef.current(freshUris).catch(() => {});
+      // Case B: Spotify natively moved ahead (even by multiple tracks while app was in background)
+      // -> silently sync currentIndex to match what Spotify is actually playing without cutting playback!
+      const aheadIdx = findInQueue(nextIdx);
+      if (aheadIdx !== -1) {
+        queueOrderDirtyRef.current = false;
+        updateQueueState((prev) => ({ ...prev, currentIndex: aheadIdx }));
+        return;
       }
+
+      const anywhereIdx = findInQueue(0);
+      if (anywhereIdx !== -1) {
+        queueOrderDirtyRef.current = false;
+        updateQueueState((prev) => ({ ...prev, currentIndex: anywhereIdx }));
+      }
+      // If unrecognized (e.g. relinked ID or user manually switched song in Spotify App), do NOT interrupt playback!
     },
     [updateQueueState, buildUpcomingUris]
   );
@@ -433,6 +460,7 @@ export default function App() {
       updateQueueState((q) => ({ ...q, trackIds: nextIds, currentIndex: nextIdx }));
 
       if (player.mode !== 'embed') {
+        queueOrderDirtyRef.current = false;
         const uris = buildUpcomingUris(nextIds, nextIdx, trackMap);
         player.playUris(uris.length > 0 ? uris : [target.uri]).catch(() => {});
       }
@@ -442,6 +470,7 @@ export default function App() {
 
   const handlePlayNextInsert = useCallback(
     (trackId: string) => {
+      queueOrderDirtyRef.current = true;
       updateQueueState((prev) => {
         const nextIds = [...prev.trackIds];
         const insertAt = nextIds.length === 0 ? 0 : Math.min(prev.currentIndex + 1, nextIds.length);
@@ -520,6 +549,7 @@ export default function App() {
 
   const handleReorderQueue = useCallback(
     (fromIndex: number, toIndex: number) => {
+      queueOrderDirtyRef.current = true;
       updateQueueState((prev) => {
         const nextIds = [...prev.trackIds];
         const [moved] = nextIds.splice(fromIndex, 1);
@@ -572,6 +602,7 @@ export default function App() {
   );
 
   const handleShuffleQueue = useCallback(() => {
+    queueOrderDirtyRef.current = true;
     updateQueueState((prev) => {
       if (prev.trackIds.length < 2) return prev;
       const currentId = prev.trackIds[prev.currentIndex];

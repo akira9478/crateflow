@@ -334,21 +334,26 @@ export function useSpotifyPlayer({
       if (!state) return;
       const now = Date.now();
       const curId = state.item?.id ?? null;
+      const linkedFromId = state.item?.linked_from?.id ?? null;
       const dur = state.item?.duration_ms ?? 0;
       const prog = state.progress_ms ?? 0;
       setPositionMs(prog);
       setDurationMs(dur);
       setIsPlaying(state.is_playing);
 
-      // Sync if external Spotify App natively moved to the next queued track
+      // Sync if external Spotify App natively moved to another queued track
+      const matchesCurrent = Boolean(
+        activeTrackIdRef.current &&
+          (curId === activeTrackIdRef.current || linkedFromId === activeTrackIdRef.current)
+      );
       if (
         curId &&
         activeTrackIdRef.current &&
-        curId !== activeTrackIdRef.current &&
+        !matchesCurrent &&
         now >= suppressSyncUntilRef.current
       ) {
         suppressSyncUntilRef.current = now + 2000;
-        onSpotifyTrackChangedRef.current(curId, null);
+        onSpotifyTrackChangedRef.current(curId, linkedFromId);
         lastProgress = prog;
         lastDuration = dur;
         return;

@@ -608,14 +608,14 @@ export async function seekSpotifyPlayback(
 export async function getCurrentPlaybackState(): Promise<{
   is_playing: boolean;
   progress_ms: number | null;
-  item: { id: string; duration_ms: number } | null;
+  item: { id: string; name?: string; duration_ms: number; linked_from?: { id?: string } } | null;
   device?: SpotifyDevice;
 } | null> {
   try {
     const res = await spotifyFetch<{
       is_playing: boolean;
       progress_ms: number | null;
-      item: { id: string; duration_ms: number } | null;
+      item: { id: string; name?: string; duration_ms: number; linked_from?: { id?: string } } | null;
       device?: SpotifyDevice;
     }>('/me/player');
     return res ?? null;
