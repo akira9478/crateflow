@@ -3,7 +3,10 @@ import type { SpotifyAuthTokens, TagEnrichProvider } from '../types/music';
 const STORAGE_KEYS = {
   CLIENT_ID: 'crateflow_spotify_client_id',
   LASTFM_KEY: 'crateflow_lastfm_api_key',
+  AI_PROVIDER: 'crateflow_ai_provider',
   GEMINI_KEY: 'crateflow_gemini_api_key',
+  CLAUDE_KEY: 'crateflow_claude_api_key',
+  OPENAI_KEY: 'crateflow_openai_api_key',
   TAG_PROVIDER: 'crateflow_tag_provider',
   TOKENS: 'crateflow_spotify_tokens',
   CODE_VERIFIER: 'crateflow_pkce_code_verifier',
@@ -69,17 +72,51 @@ export function setTagEnrichProvider(provider: TagEnrichProvider): void {
   localStorage.setItem(STORAGE_KEYS.TAG_PROVIDER, provider);
 }
 
+export type AiProvider = 'gemini' | 'claude' | 'openai';
+
+export function getAiProvider(): AiProvider {
+  const stored = localStorage.getItem(STORAGE_KEYS.AI_PROVIDER);
+  if (stored === 'gemini' || stored === 'claude' || stored === 'openai') {
+    return stored;
+  }
+  return 'gemini';
+}
+
+export function setAiProvider(provider: AiProvider): void {
+  localStorage.setItem(STORAGE_KEYS.AI_PROVIDER, provider);
+}
+
+export function getAiApiKey(provider: AiProvider): string {
+  const keyName =
+    provider === 'claude'
+      ? STORAGE_KEYS.CLAUDE_KEY
+      : provider === 'openai'
+        ? STORAGE_KEYS.OPENAI_KEY
+        : STORAGE_KEYS.GEMINI_KEY;
+  return localStorage.getItem(keyName)?.trim() || '';
+}
+
+export function setAiApiKey(provider: AiProvider, apiKey: string): void {
+  const keyName =
+    provider === 'claude'
+      ? STORAGE_KEYS.CLAUDE_KEY
+      : provider === 'openai'
+        ? STORAGE_KEYS.OPENAI_KEY
+        : STORAGE_KEYS.GEMINI_KEY;
+  const trimmed = apiKey.trim();
+  if (trimmed) {
+    localStorage.setItem(keyName, trimmed);
+  } else {
+    localStorage.removeItem(keyName);
+  }
+}
+
 export function getGeminiApiKey(): string {
-  return localStorage.getItem(STORAGE_KEYS.GEMINI_KEY)?.trim() || '';
+  return getAiApiKey('gemini');
 }
 
 export function setGeminiApiKey(apiKey: string): void {
-  const trimmed = apiKey.trim();
-  if (trimmed) {
-    localStorage.setItem(STORAGE_KEYS.GEMINI_KEY, trimmed);
-  } else {
-    localStorage.removeItem(STORAGE_KEYS.GEMINI_KEY);
-  }
+  setAiApiKey('gemini', apiKey);
 }
 
 /**

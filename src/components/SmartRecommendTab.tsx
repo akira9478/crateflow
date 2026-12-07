@@ -17,19 +17,25 @@ import {
   X,
 } from 'lucide-react';
 import {
-  DEFAULT_GEMINI_MODELS,
+  DEFAULT_MODELS_BY_PROVIDER,
   discoverNewTracksWithAI,
   generateLibraryPlaylistWithAI,
-  getDailyGeminiUsage,
-  getSelectedGeminiModel,
+  getDailyAiUsage,
+  getSelectedAiModel,
   identifySongWithAI,
-  listAvailableGeminiModels,
-  setSelectedGeminiModel,
+  listAvailableAiModels,
+  setSelectedAiModel,
   type AiUsageMeta,
-  type DailyGeminiUsage,
+  type DailyAiUsage,
 } from '../services/geminiApi';
 import { searchSpotifyTrack } from '../services/spotifyApi';
-import { getGeminiApiKey, setGeminiApiKey } from '../services/spotifyAuth';
+import {
+  getAiApiKey,
+  getAiProvider,
+  setAiApiKey,
+  setAiProvider,
+  type AiProvider,
+} from '../services/spotifyAuth';
 import {
   CULTURE_CATEGORIES,
   MOOD_CATEGORIES,
@@ -76,6 +82,39 @@ const PROMPT_SUGGESTIONS = [
   '依據我勾選的本地標籤，推薦同氛圍但帶點新鮮感的組合',
 ];
 
+const PROVIDER_META: Record<
+  AiProvider,
+  {
+    label: string;
+    placeholder: string;
+    keyUrl: string;
+    keyLinkText: string;
+    usageUrl: string;
+  }
+> = {
+  gemini: {
+    label: 'Google Gemini',
+    placeholder: '貼上你的 Gemini API Key（AIza...）',
+    keyUrl: 'https://aistudio.google.com/apikey',
+    keyLinkText: '取得 Gemini Key',
+    usageUrl: 'https://aistudio.google.com/usage',
+  },
+  claude: {
+    label: 'Anthropic Claude',
+    placeholder: '貼上你的 Claude API Key（sk-ant-...）',
+    keyUrl: 'https://console.anthropic.com/settings/keys',
+    keyLinkText: '取得 Claude Key',
+    usageUrl: 'https://console.anthropic.com/settings/billing',
+  },
+  openai: {
+    label: 'OpenAI',
+    placeholder: '貼上你的 OpenAI API Key（sk-...）',
+    keyUrl: 'https://platform.openai.com/api-keys',
+    keyLinkText: '取得 OpenAI Key',
+    usageUrl: 'https://platform.openai.com/usage',
+  },
+};
+
 const IDENTIFY_SUGGESTIONS = [
   '副歌空耳聽起來像「阿姨洗鐵路」的日文歌',
   '前奏鋼琴很紅、動漫《我推的孩子》主題曲',
@@ -110,24 +149,28 @@ export function SmartRecommendTab({
   const [previewTrack, setPreviewTrack] = useState<{ id: string; name: string } | null>(null);
 
   // AI Configuration & Input State
-  const [geminiKey, setGeminiKey] = useState(() => getGeminiApiKey());
-  const [showKeyBox, setShowKeyBox] = useState(() => !getGeminiApiKey());
-  const [selectedModel, setSelectedModel] = useState(() => getSelectedGeminiModel());
-  const [availableModels, setAvailableModels] = useState<string[]>(DEFAULT_GEMINI_MODELS);
+  const [aiProvider, setAiProviderState] = useState<AiProvider>(() => getAiProvider());
+  const [apiKey, setApiKeyState] = useState(() => getAiApiKey(getAiProvider()));
+  const [showKeyBox, setShowKeyBox] = useState(() => !getAiApiKey(getAiProvider()));
+  const [selectedModel, setSelectedModel] = useState(() => getSelectedAiModel(getAiProvider()));
+  const [availableModels, setAvailableModels] = useState<string[]>(
+    () => DEFAULT_MODELS_BY_PROVIDER[getAiProvider()]
+  );
   const [loadingModels, setLoadingModels] = useState(false);
-  const [modelsLoadedForKey, setModelsLoadedForKey] = useState('');
+  const [modelsLoadedToken, setModelsLoadedToken] = useState('');
 
-  // Auto-load available Gemini models when entering AI tab with a saved key
+  // Auto-load available models when entering AI tab or switching provider with a saved key
   useEffect(() => {
-    const key = geminiKey.trim();
-    if (section !== 'ai' || !key || modelsLoadedForKey === key) return;
+    const key = apiKey.trim();
+    const token = `${aiProvider}:${key}`;
+    if (section !== 'ai' || !key || modelsLoadedToken === token) return;
     let cancelled = false;
     setLoadingModels(true);
-    listAvailableGeminiModels(key)
+    listAvailableAiModels(aiProvider, key)
       .then((list) => {
         if (!cancelled) {
           setAvailableModels(list);
-          setModelsLoadedForKey(key);
+          setModelsLoadedToken(token);
         }
       })
       .catch(() => {
@@ -139,7 +182,19 @@ export function SmartRecommendTab({
     return () => {
       cancelled = true;
     };
-  }, [section, geminiKey, modelsLoadedForKey]);
+  }, [section, aiProvider, apiKey, modelsLoadedToken]);
+
+  const handleSwitchProvider = (next: AiProvider) => {
+    setAiProvider(next);
+    setAiProviderState(next);
+    const nextKey = getAiApiKey(next);
+    setApiKeyState(nextKey);
+    setShowKeyBox(!nextKey);
+    setSelectedModel(getSelectedAiModel(next));
+    setAvailableModels(DEFAULT_MODELS_BY_PROVIDER[next]);
+    setModelsLoadedToken('');
+    setAiError(null);
+  };
   const [aiMode, setAiMode] = useState<'library' | 'discover' | 'identify'>('library');
   const [prompt, setPrompt] = useState('');
   const [targetCount, setTargetCount] = useState<number>(15);
@@ -149,7 +204,7 @@ export function SmartRecommendTab({
   const [showAllLocalTags, setShowAllLocalTags] = useState(false);
 
   // AI Output State
-  const [dailyUsage, setDailyUsage] = useState<DailyGeminiUsage>(() => getDailyGeminiUsage());
+  const [dailyUsage, setDailyUsage] = useState<DailyAiUsage>(() => getDailyAiUsage());
   const [aiLoading, setAiLoading] = useState(false);
   const [aiStatusText, setAiStatusText] = useState('');
   const [aiError, setAiError] = useState<string | null>(null);
@@ -318,27 +373,28 @@ export function SmartRecommendTab({
     );
   };
 
-  const handleSaveGeminiKey = () => {
-    const trimmed = geminiKey.trim();
-    setGeminiApiKey(trimmed);
+  const handleSaveApiKey = () => {
+    const trimmed = apiKey.trim();
+    setAiApiKey(aiProvider, trimmed);
     if (trimmed) {
       setShowKeyBox(false);
-      setModelsLoadedForKey('');
+      setModelsLoadedToken('');
     }
   };
 
   const handleLoadModels = async () => {
-    const key = geminiKey.trim();
+    const key = apiKey.trim();
     if (!key) {
       setShowKeyBox(true);
-      setAiError('請先填入 Gemini API Key 再載入可用模型清單');
+      setAiError(`請先填入 ${PROVIDER_META[aiProvider].label} API Key 再載入可用模型清單`);
       return;
     }
     setLoadingModels(true);
     setAiError(null);
     try {
-      const list = await listAvailableGeminiModels(key);
+      const list = await listAvailableAiModels(aiProvider, key);
       setAvailableModels(list);
+      setModelsLoadedToken(`${aiProvider}:${key}`);
     } catch (err) {
       setAiError(err instanceof Error ? err.message : '無法載入模型清單');
     } finally {
@@ -348,13 +404,13 @@ export function SmartRecommendTab({
 
   const handleRunAiRecommend = async (e: React.FormEvent) => {
     e.preventDefault();
-    const key = geminiKey.trim();
+    const key = apiKey.trim();
     if (!key) {
       setShowKeyBox(true);
-      setAiError('請先填入免費的 Gemini API Key 才能使用 AI 組合推薦');
+      setAiError(`請先填入 ${PROVIDER_META[aiProvider].label} API Key 才能使用 AI 組合推薦`);
       return;
     }
-    setGeminiApiKey(key);
+    setAiApiKey(aiProvider, key);
     setAiError(null);
     setAiLoading(true);
 
@@ -362,6 +418,7 @@ export function SmartRecommendTab({
       if (aiMode === 'library') {
         setAiStatusText('AI 正在分析你的曲庫與指定標籤...');
         const res = await generateLibraryPlaylistWithAI({
+          provider: aiProvider,
           apiKey: key,
           model: selectedModel,
           prompt,
@@ -392,10 +449,11 @@ export function SmartRecommendTab({
           usage: res.usage,
           items,
         });
-        setDailyUsage(getDailyGeminiUsage());
+        setDailyUsage(getDailyAiUsage());
       } else if (aiMode === 'identify') {
         setAiStatusText('AI 正在比對空耳發音與歌曲線索...');
         const res = await identifySongWithAI({
+          provider: aiProvider,
           apiKey: key,
           model: selectedModel,
           clue: prompt,
@@ -449,10 +507,11 @@ export function SmartRecommendTab({
           usage: res.usage,
           items: resolvedItems,
         });
-        setDailyUsage(getDailyGeminiUsage());
+        setDailyUsage(getDailyAiUsage());
       } else {
         setAiStatusText('AI 正在依據你的本地標籤探索新歌...');
         const res = await discoverNewTracksWithAI({
+          provider: aiProvider,
           apiKey: key,
           model: selectedModel,
           prompt,
@@ -504,7 +563,7 @@ export function SmartRecommendTab({
           usage: res.usage,
           items: resolvedItems,
         });
-        setDailyUsage(getDailyGeminiUsage());
+        setDailyUsage(getDailyAiUsage());
       }
     } catch (err) {
       setAiError(err instanceof Error ? err.message : 'AI 推薦發生錯誤');
@@ -705,55 +764,70 @@ export function SmartRecommendTab({
       ) : (
         /* ==================== AI CURATION ==================== */
         <div className="space-y-4">
-          {/* Collapsible Gemini API Key Bar (stored locally in browser localStorage only) */}
+          {/* Collapsible AI Provider & API Key Bar (stored locally in browser localStorage only) */}
           <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#13171D] overflow-hidden text-xs">
-            <button
-              type="button"
-              onClick={() => setShowKeyBox((v) => !v)}
-              className="w-full px-4 py-2.5 flex items-center justify-between gap-2 text-left cursor-pointer hover:bg-slate-50 dark:hover:bg-[#1A2029]"
-            >
-              <span className="inline-flex items-center gap-1.5 font-medium text-slate-700 dark:text-slate-200">
+            <div className="px-4 py-2.5 flex flex-wrap items-center justify-between gap-2">
+              <div className="inline-flex items-center gap-1 p-0.5 rounded-md bg-[#F6F7F9] dark:bg-[#0B0E11] border border-slate-200 dark:border-slate-800">
+                {(['gemini', 'claude', 'openai'] as AiProvider[]).map((prov) => (
+                  <button
+                    key={prov}
+                    type="button"
+                    onClick={() => handleSwitchProvider(prov)}
+                    className={`px-2.5 py-1 rounded text-[11px] font-medium transition-colors cursor-pointer ${
+                      aiProvider === prov
+                        ? 'bg-emerald-700 dark:bg-emerald-600 text-white'
+                        : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-slate-100'
+                    }`}
+                  >
+                    {PROVIDER_META[prov].label}
+                  </button>
+                ))}
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setShowKeyBox((v) => !v)}
+                className="inline-flex items-center gap-1.5 text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:text-emerald-700 dark:hover:text-emerald-400 cursor-pointer"
+              >
                 <KeyRound className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-                {geminiKey.trim()
-                  ? 'Gemini API Key 已儲存於本機瀏覽器（點擊修改）'
-                  : '設定免費 Gemini API Key 以啟用 AI 組合推薦'}
-              </span>
-              {showKeyBox ? (
-                <ChevronUp className="w-3.5 h-3.5 text-slate-400" />
-              ) : (
-                <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
-              )}
-            </button>
+                {apiKey.trim() ? 'API Key 已儲存（修改）' : `設定 ${PROVIDER_META[aiProvider].label} Key`}
+                {showKeyBox ? (
+                  <ChevronUp className="w-3.5 h-3.5 text-slate-400" />
+                ) : (
+                  <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
+                )}
+              </button>
+            </div>
 
             {showKeyBox && (
               <div className="px-4 pb-3.5 pt-2 border-t border-slate-200/80 dark:border-slate-800/80 space-y-2 bg-[#F6F7F9]/60 dark:bg-[#0B0E11]/60">
                 <div className="flex flex-wrap items-center gap-2">
                   <input
                     type="password"
-                    value={geminiKey}
-                    onChange={(e) => setGeminiKey(e.target.value)}
-                    placeholder="貼上你的 Gemini API Key（AIza...）"
+                    value={apiKey}
+                    onChange={(e) => setApiKeyState(e.target.value)}
+                    placeholder={PROVIDER_META[aiProvider].placeholder}
                     className="flex-1 min-w-[200px] h-8 px-2.5 font-mono-nums text-xs rounded-md border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#13171D] text-slate-900 dark:text-slate-100 focus:outline-none focus:border-emerald-500"
                   />
                   <button
                     type="button"
-                    onClick={handleSaveGeminiKey}
+                    onClick={handleSaveApiKey}
                     className="h-8 px-3 rounded-md bg-emerald-700 dark:bg-emerald-600 text-white font-medium hover:bg-emerald-600 cursor-pointer"
                   >
                     儲存 Key
                   </button>
                   <a
-                    href="https://aistudio.google.com/apikey"
+                    href={PROVIDER_META[aiProvider].keyUrl}
                     target="_blank"
                     rel="noreferrer"
                     className="inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-400 hover:underline whitespace-nowrap"
                   >
-                    免費取得 Gemini Key
+                    {PROVIDER_META[aiProvider].keyLinkText}
                     <ExternalLink className="w-3 h-3" />
                   </a>
                 </div>
                 <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                  金鑰只會保存在你自己的瀏覽器 localStorage，請求直接送往 Google Gemini 官方 API，不經過任何第三方伺服器。
+                  各家 API Key 分開保存在你自己的瀏覽器 localStorage，請求直接送往官方 API，不經過任何第三方伺服器。
                 </p>
               </div>
             )}
@@ -764,12 +838,12 @@ export function SmartRecommendTab({
                 {dailyUsage.lastModel ? ` · 最近模型 ${dailyUsage.lastModel}` : ''}
               </span>
               <a
-                href="https://aistudio.google.com/usage"
+                href={PROVIDER_META[aiProvider].usageUrl}
                 target="_blank"
                 rel="noreferrer"
                 className="inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-400 hover:underline whitespace-nowrap"
               >
-                查看官方剩餘額度
+                查看官方用量與額度
                 <ExternalLink className="w-3 h-3" />
               </a>
             </div>
@@ -822,15 +896,15 @@ export function SmartRecommendTab({
                 <div className="inline-flex items-center gap-1 text-slate-600 dark:text-slate-300">
                   <span>模型</span>
                   <select
-                    aria-label="選擇 Gemini 模型"
+                    aria-label="選擇 AI 模型"
                     value={selectedModel}
                     onChange={(e) => {
                       setSelectedModel(e.target.value);
-                      setSelectedGeminiModel(e.target.value);
+                      setSelectedAiModel(aiProvider, e.target.value);
                     }}
                     className="h-7 px-2 rounded border border-slate-200 dark:border-slate-800 bg-[#F6F7F9] dark:bg-[#0B0E11] font-mono-nums text-[11px] max-w-[170px]"
                   >
-                    <option value="auto">自動（遇繁忙自動備援）</option>
+                    <option value="auto">自動（預設推薦）</option>
                     {availableModels.map((m) => (
                       <option key={m} value={m}>
                         {m}
@@ -841,7 +915,7 @@ export function SmartRecommendTab({
                     type="button"
                     disabled={loadingModels}
                     onClick={handleLoadModels}
-                    title="向 Google API 讀取你這把 Key 可用的最新模型清單"
+                    title={`向 ${PROVIDER_META[aiProvider].label} 讀取可用的最新模型清單`}
                     aria-label="重新載入可用模型"
                     className="h-7 px-1.5 rounded border border-slate-200 dark:border-slate-800 text-slate-500 hover:text-emerald-600 dark:hover:text-emerald-400 cursor-pointer disabled:opacity-50"
                   >
@@ -1008,6 +1082,11 @@ export function SmartRecommendTab({
                   </button>
                 ))}
               </div>
+              {aiMode === 'identify' && (
+                <p className="text-[11px] text-amber-700/90 dark:text-amber-400/90 leading-relaxed">
+                  說明：若你的 Gemini API Key 為免費方案（未綁定帳單），Google 連網搜尋功能可能會受限而改以純模型語音推論，對近期網路空耳梗準確度會降低；建議多補充前後句、曲風或出處線索。
+                </p>
+              )}
             </div>
 
             {aiError && (
@@ -1067,8 +1146,8 @@ export function SmartRecommendTab({
                     {aiResult.mode === 'identify' && (
                       <>
                         {' · '}
-                        {aiResult.usage.usedGoogleSearch
-                          ? `已 Google 連網查證${
+                        {aiResult.usage.usedWebSearch
+                          ? `已連網查證${
                               aiResult.usage.searchQueries?.length
                                 ? ` (${aiResult.usage.searchQueries.slice(0, 2).join(' / ')})`
                                 : ''
@@ -1079,6 +1158,26 @@ export function SmartRecommendTab({
                       </>
                     )}
                   </p>
+                  {aiResult.mode === 'identify' && !aiResult.usage.usedWebSearch && (
+                    <div className="mt-2 px-3 py-2 rounded-md bg-amber-500/10 border border-amber-500/30 flex flex-wrap items-center justify-between gap-2 text-[11px] text-amber-800 dark:text-amber-300">
+                      <span>
+                        本次未啟用連網搜尋（例如免費方案未綁定帳單或模型不支援），純語音推論對網路空耳梗可能不夠準確。
+                      </span>
+                      {prompt.trim() && (
+                        <a
+                          href={`https://www.google.com/search?q=${encodeURIComponent(
+                            `${prompt.trim()} 空耳 歌`
+                          )}`}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="inline-flex items-center gap-1 font-medium underline whitespace-nowrap shrink-0"
+                        >
+                          用 Google 搜這句空耳
+                          <ExternalLink className="w-3 h-3" />
+                        </a>
+                      )}
+                    </div>
+                  )}
                 </div>
 
                 {aiPlayableIds.length > 0 && (
