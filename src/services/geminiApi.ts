@@ -48,6 +48,8 @@ export interface AiUsageMeta {
   promptTokens: number;
   outputTokens: number;
   totalTokens: number;
+  searchQueries?: string[];
+  usedGoogleSearch?: boolean;
 }
 
 export interface DailyGeminiUsage {
@@ -223,11 +225,22 @@ async function callGeminiJson<T>(
       if (!text) {
         throw new Error('AI 未回傳有效結果，請稍後再試');
       }
+      const groundingMeta = payload?.candidates?.[0]?.groundingMetadata;
+      const searchQueries: string[] = Array.isArray(groundingMeta?.webSearchQueries)
+        ? groundingMeta.webSearchQueries.filter((q: unknown): q is string => typeof q === 'string')
+        : [];
+      const groundingChunks = Array.isArray(groundingMeta?.groundingChunks)
+        ? groundingMeta.groundingChunks
+        : [];
+      const usedGoogleSearch = searchQueries.length > 0 || groundingChunks.length > 0;
+
       const usage: AiUsageMeta = {
         model,
         promptTokens: Number(payload?.usageMetadata?.promptTokenCount || 0),
         outputTokens: Number(payload?.usageMetadata?.candidatesTokenCount || 0),
         totalTokens: Number(payload?.usageMetadata?.totalTokenCount || 0),
+        searchQueries,
+        usedGoogleSearch,
       };
       recordGeminiUsage(usage);
       try {
@@ -433,27 +446,30 @@ export async function identifySongWithAI(params: {
     throw new Error('請輸入空耳歌詞、片段文字或歌曲線索');
   }
 
-  const systemPrompt = `你是精通日文、韓文、英文、華語流行歌與台灣網路「空耳（諧音歌詞）」的資深音樂辨識專家。
-請務必先運用搜尋能力查證該空耳諧音在 PTT、Dcard、巴哈姆特、YouTube 留言或歌詞網的真實出處，並將中文/台語發音拆解為日文假名、韓文或英文音節仔細比對，切勿憑空捏造不存在的歌。
+  const systemPrompt = `你是專精華語網路迷因、TikTok/YouTube/巴哈姆特/PTT/Dcard「空耳歌詞」的音樂查證專家。
+重要工作順序（務必嚴格遵守）：
+1. **第一步必須先呼叫 Google Search 工具**，直接搜尋「${clue} 空耳 歌」、「${clue} 迷因 歌曲」或「${clue} 歌詞」，確認這個詞在網路社群是不是某首特定歌曲的知名空耳梗或流行迷因。
+2. **禁止在還沒搜尋前就只靠發音拆解隨便猜一首含常見字（例如呼んでる、愛してる）的歌**！如果有查到網路社群熱議的特定歌曲，必須優先把該首熱門原曲排在第一名。
+3. 只有在 Google 搜尋確實查無該空耳迷因時，才退回語音拆解推論。
+
 請嚴格只輸出一個合法 JSON 物件（不要多餘前言或結語）：
 {
-  "summary": "1句總結判斷依據（說明發音或查證結果）",
+  "summary": "1句總結查證結果（有查到迷因請直接點出社群熱梗與原曲）",
   "candidates": [
     {
       "name": "歌曲在 Spotify 上的正式原名（勿加括號註解）",
       "artist": "歌手正式名稱",
       "confidence": "高 / 中 / 低",
       "matchedLyric": "對應到的真實原文歌詞片段（可附羅馬拼音）",
-      "reason": "簡短說明這段空耳如何對應到原詞發音或出處"
+      "reason": "簡短說明查證到的空耳迷因出處或發音對應"
     }
   ]
 }
 規則：
-1. 第一筆必須是最有把握的唯一最佳答案；若非常確定只給 1 首，有歧義最多 3 首。
-2. 嚴格確認歌名與歌手真實存在，若空耳是網路知名梗，務必優先回傳該首原曲。`;
+- 第一筆必須是最有把握的唯一最佳答案；若網路查證非常明確只回傳 1 首，有歧義最多 3 首。`;
 
-  const userPrompt = `請幫我查證並辨識這是哪一首歌，空耳／線索如下：
-${clue}`;
+  const userPrompt = `請先使用 Google 搜尋「${clue} 空耳 歌」與「${clue} 歌詞 迷因」查證這個詞在網路上對應的是哪一首歌，不要只憑發音猜測。
+使用者提供的空耳／線索：${clue}`;
 
   const { data: result, usage } = await callGeminiJson<Omit<AiIdentifyResult, 'usage'>>(
     params.apiKey,

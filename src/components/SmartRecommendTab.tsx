@@ -1064,6 +1064,18 @@ export function SmartRecommendTab({
                   </p>
                   <p className="text-[11px] font-mono-nums text-slate-400 dark:text-slate-500">
                     模型：{aiResult.usage.model} · 本次消耗 {aiResult.usage.totalTokens.toLocaleString()} tokens
+                    {aiResult.mode === 'identify' && (
+                      <>
+                        {' · '}
+                        {aiResult.usage.usedGoogleSearch
+                          ? `已 Google 連網查證${
+                              aiResult.usage.searchQueries?.length
+                                ? ` (${aiResult.usage.searchQueries.slice(0, 2).join(' / ')})`
+                                : ''
+                            }`
+                          : '純模型推理（未觸發連網搜尋）'}
+                      </>
+                    )}
                   </p>
                 </div>
 
