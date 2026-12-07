@@ -19,6 +19,7 @@ import {
   generateLibraryPlaylistWithAI,
   getDailyGeminiUsage,
   getSelectedGeminiModel,
+  identifySongWithAI,
   listAvailableGeminiModels,
   setSelectedGeminiModel,
   type AiUsageMeta,
@@ -60,6 +61,8 @@ interface ResolvedAiTrack {
   name: string;
   artist: string;
   reason: string;
+  badge?: string;
+  matchedLyric?: string;
 }
 
 const PROMPT_SUGGESTIONS = [
@@ -67,6 +70,12 @@ const PROMPT_SUGGESTIONS = [
   '從中速暖身一路爬升到高燃衝刺的漸進式運動歌單',
   '適合深夜專注工作與閱讀、不干擾思緒的舒服歌單',
   '依據我勾選的本地標籤，推薦同氛圍但帶點新鮮感的組合',
+];
+
+const IDENTIFY_SUGGESTIONS = [
+  '副歌空耳聽起來像「阿姨洗鐵路」的日文歌',
+  '前奏鋼琴很紅、動漫《我推的孩子》主題曲',
+  '男生唱的英文歌，副歌一直重複像「撒拉嘿喲」或節奏很洗腦',
 ];
 
 function getTrackTagList(t: TrackMaster): string[] {
@@ -100,7 +109,7 @@ export function SmartRecommendTab({
   const [selectedModel, setSelectedModel] = useState(() => getSelectedGeminiModel());
   const [availableModels, setAvailableModels] = useState<string[]>(DEFAULT_GEMINI_MODELS);
   const [loadingModels, setLoadingModels] = useState(false);
-  const [aiMode, setAiMode] = useState<'library' | 'discover'>('library');
+  const [aiMode, setAiMode] = useState<'library' | 'discover' | 'identify'>('library');
   const [prompt, setPrompt] = useState('');
   const [targetCount, setTargetCount] = useState<number>(15);
   const [selectedCultures, setSelectedCultures] = useState<CultureCategory[]>([]);
@@ -114,7 +123,7 @@ export function SmartRecommendTab({
   const [aiStatusText, setAiStatusText] = useState('');
   const [aiError, setAiError] = useState<string | null>(null);
   const [aiResult, setAiResult] = useState<{
-    mode: 'library' | 'discover';
+    mode: 'library' | 'discover' | 'identify';
     playlistName: string;
     summary: string;
     usage: AiUsageMeta;
@@ -349,6 +358,63 @@ export function SmartRecommendTab({
           summary: res.summary,
           usage: res.usage,
           items,
+        });
+        setDailyUsage(getDailyGeminiUsage());
+      } else if (aiMode === 'identify') {
+        setAiStatusText('AI 正在比對空耳發音與歌曲線索...');
+        const res = await identifySongWithAI({
+          apiKey: key,
+          model: selectedModel,
+          clue: prompt,
+        });
+
+        const resolvedItems: ResolvedAiTrack[] = [];
+        const newlyFoundTracks: TrackMaster[] = [];
+
+        if (isAuthenticated && res.candidates.length > 0) {
+          setAiStatusText('正在透過 Spotify 搜尋配對候選曲目...');
+          for (let i = 0; i < res.candidates.length; i++) {
+            const c = res.candidates[i];
+            const found = await searchSpotifyTrack(c.name, c.artist, trackMap);
+            if (found) {
+              newlyFoundTracks.push(found);
+            }
+            resolvedItems.push({
+              key: found?.id || `id-${i}-${c.name}`,
+              track: found,
+              name: found?.name || c.name,
+              artist: found?.artists.join(', ') || c.artist,
+              reason: c.reason,
+              badge: i === 0 ? `最可能命中 · 信心${c.confidence}` : `備選 · 信心${c.confidence}`,
+              matchedLyric: c.matchedLyric,
+            });
+          }
+          if (newlyFoundTracks.length > 0) {
+            await onRegisterDiscoveredTracks(newlyFoundTracks);
+          }
+        } else {
+          res.candidates.forEach((c, i) => {
+            resolvedItems.push({
+              key: `id-${i}-${c.name}`,
+              track: null,
+              name: c.name,
+              artist: c.artist,
+              reason: c.reason,
+              badge: i === 0 ? `最可能命中 · 信心${c.confidence}` : `備選 · 信心${c.confidence}`,
+              matchedLyric: c.matchedLyric,
+            });
+          });
+        }
+
+        setAiResult({
+          mode: 'identify',
+          playlistName:
+            resolvedItems[0]
+              ? `找歌結果：${resolvedItems[0].name}`
+              : '空耳／線索找歌結果',
+          summary: res.summary,
+          usage: res.usage,
+          items: resolvedItems,
         });
         setDailyUsage(getDailyGeminiUsage());
       } else {
@@ -639,13 +705,13 @@ export function SmartRecommendTab({
             onSubmit={handleRunAiRecommend}
             className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#13171D] p-4 space-y-4 text-xs"
           >
-            {/* Mode Switcher: From My Library vs Discover New Tracks */}
+            {/* Mode Switcher: From My Library vs Discover New Tracks vs Identify Single Song */}
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="inline-flex items-center gap-1 p-0.5 rounded-md bg-[#F6F7F9] dark:bg-[#0B0E11] border border-slate-200 dark:border-slate-800">
+              <div className="inline-flex flex-wrap items-center gap-1 p-0.5 rounded-md bg-[#F6F7F9] dark:bg-[#0B0E11] border border-slate-200 dark:border-slate-800">
                 <button
                   type="button"
                   onClick={() => setAiMode('library')}
-                  className={`px-3 py-1.5 rounded font-medium transition-colors cursor-pointer ${
+                  className={`px-2.5 py-1.5 rounded font-medium transition-colors cursor-pointer ${
                     aiMode === 'library'
                       ? 'bg-emerald-700 dark:bg-emerald-600 text-white'
                       : 'text-slate-600 dark:text-slate-300'
@@ -656,13 +722,24 @@ export function SmartRecommendTab({
                 <button
                   type="button"
                   onClick={() => setAiMode('discover')}
-                  className={`px-3 py-1.5 rounded font-medium transition-colors cursor-pointer ${
+                  className={`px-2.5 py-1.5 rounded font-medium transition-colors cursor-pointer ${
                     aiMode === 'discover'
                       ? 'bg-emerald-700 dark:bg-emerald-600 text-white'
                       : 'text-slate-600 dark:text-slate-300'
                   }`}
                 >
                   探索曲庫外新歌
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAiMode('identify')}
+                  className={`px-2.5 py-1.5 rounded font-medium transition-colors cursor-pointer ${
+                    aiMode === 'identify'
+                      ? 'bg-emerald-700 dark:bg-emerald-600 text-white'
+                      : 'text-slate-600 dark:text-slate-300'
+                  }`}
+                >
+                  空耳／線索找歌
                 </button>
               </div>
 
@@ -697,22 +774,25 @@ export function SmartRecommendTab({
                   </button>
                 </div>
 
-                <label className="inline-flex items-center gap-1.5 text-slate-600 dark:text-slate-300">
-                  <span>首數</span>
-                  <select
-                    value={targetCount}
-                    onChange={(e) => setTargetCount(Number(e.target.value))}
-                    className="h-7 px-2 rounded border border-slate-200 dark:border-slate-800 bg-[#F6F7F9] dark:bg-[#0B0E11] font-mono-nums"
-                  >
-                    <option value={10}>10 首</option>
-                    <option value={15}>15 首</option>
-                    <option value={20}>20 首</option>
-                  </select>
-                </label>
+                {aiMode !== 'identify' && (
+                  <label className="inline-flex items-center gap-1.5 text-slate-600 dark:text-slate-300">
+                    <span>首數</span>
+                    <select
+                      value={targetCount}
+                      onChange={(e) => setTargetCount(Number(e.target.value))}
+                      className="h-7 px-2 rounded border border-slate-200 dark:border-slate-800 bg-[#F6F7F9] dark:bg-[#0B0E11] font-mono-nums"
+                    >
+                      <option value={10}>10 首</option>
+                      <option value={15}>15 首</option>
+                      <option value={20}>20 首</option>
+                    </select>
+                  </label>
+                )}
               </div>
             </div>
 
-            {/* Step 1: Pick Local Tags to Combine */}
+            {/* Step 1: Pick Local Tags to Combine (hidden in single-song identify mode) */}
+            {aiMode !== 'identify' && (
             <div className="space-y-3 pt-2 border-t border-slate-200/80 dark:border-slate-800/80">
               <div className="flex items-center justify-between">
                 <span className="font-medium text-slate-700 dark:text-slate-200">
@@ -817,6 +897,7 @@ export function SmartRecommendTab({
                 </div>
               )}
             </div>
+            )}
 
             {/* Step 2: Ask AI in Natural Language */}
             <div className="space-y-2 pt-2 border-t border-slate-200/80 dark:border-slate-800/80">
@@ -824,18 +905,24 @@ export function SmartRecommendTab({
                 htmlFor="ai-recommend-prompt"
                 className="block font-medium text-slate-700 dark:text-slate-200"
               >
-                2. 詢問 AI 想聽的情境、氛圍或組合條件
+                {aiMode === 'identify'
+                  ? '輸入空耳諧音、片段歌詞或歌曲線索（只找這首歌）'
+                  : '2. 詢問 AI 想聽的情境、氛圍或組合條件'}
               </label>
               <textarea
                 id="ai-recommend-prompt"
                 rows={2}
                 value={prompt}
                 onChange={(e) => setPrompt(e.target.value)}
-                placeholder="例如：下雨天晚上開車聽的微憂鬱歌曲，前幾首舒緩、後面慢慢變輕快..."
+                placeholder={
+                  aiMode === 'identify'
+                    ? '貼上網路看到的空耳歌詞、諧音發音、MV 畫面或出處線索...'
+                    : '例如：下雨天晚上開車聽的微憂鬱歌曲，前幾首舒緩、後面慢慢變輕快...'
+                }
                 className="w-full p-2.5 text-xs rounded-md border border-slate-200 dark:border-slate-800 bg-[#F6F7F9] dark:bg-[#0B0E11] text-slate-900 dark:text-slate-100 focus:outline-none focus:border-emerald-500 resize-none"
               />
               <div className="flex flex-wrap gap-1.5">
-                {PROMPT_SUGGESTIONS.map((s) => (
+                {(aiMode === 'identify' ? IDENTIFY_SUGGESTIONS : PROMPT_SUGGESTIONS).map((s) => (
                   <button
                     key={s}
                     type="button"
@@ -872,7 +959,13 @@ export function SmartRecommendTab({
                 ) : (
                   <Wand2 className="w-3.5 h-3.5" />
                 )}
-                {aiLoading ? 'AI 策展中...' : '生成 AI 推薦'}
+                {aiLoading
+                  ? aiMode === 'identify'
+                    ? '辨識歌曲中...'
+                    : 'AI 策展中...'
+                  : aiMode === 'identify'
+                    ? '幫我找這首歌'
+                    : '生成 AI 推薦'}
               </button>
             </div>
           </form>
@@ -942,12 +1035,24 @@ export function SmartRecommendTab({
                       size="sm"
                     />
                     <div className="min-w-0 flex-1">
-                      <p className="text-xs font-medium text-slate-900 dark:text-slate-100 truncate">
-                        {item.name}{' '}
-                        <span className="font-normal text-slate-500 dark:text-slate-400">
-                          — {item.artist}
-                        </span>
-                      </p>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <p className="text-xs font-medium text-slate-900 dark:text-slate-100 truncate">
+                          {item.name}{' '}
+                          <span className="font-normal text-slate-500 dark:text-slate-400">
+                            — {item.artist}
+                          </span>
+                        </p>
+                        {item.badge && (
+                          <span className="px-1.5 py-0.5 text-[10px] font-medium rounded bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 shrink-0">
+                            {item.badge}
+                          </span>
+                        )}
+                      </div>
+                      {item.matchedLyric && (
+                        <p className="text-[11px] text-slate-600 dark:text-slate-300 mt-0.5">
+                          對應原文：{item.matchedLyric}
+                        </p>
+                      )}
                       <p className="text-[11px] text-emerald-700/90 dark:text-emerald-400/90 mt-0.5 leading-snug">
                         {item.reason}
                       </p>

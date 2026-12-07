@@ -127,6 +127,20 @@ export interface AiDiscoveryRecommendation {
   usage: AiUsageMeta;
 }
 
+export interface AiIdentifyCandidate {
+  name: string;
+  artist: string;
+  confidence: string;
+  matchedLyric: string;
+  reason: string;
+}
+
+export interface AiIdentifyResult {
+  summary: string;
+  candidates: AiIdentifyCandidate[];
+  usage: AiUsageMeta;
+}
+
 function extractJsonText(raw: string): string {
   const trimmed = raw.trim();
   const fenced = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
@@ -368,6 +382,56 @@ export async function discoverNewTracksWithAI(params: {
     picks: Array.isArray(result.picks)
       ? result.picks.filter((p) => p && typeof p.name === 'string' && typeof p.artist === 'string')
       : [],
+    usage,
+  };
+}
+
+/**
+ * Identifies a specific song from soramimi (misheard lyrics), partial lyrics, or vague clues.
+ */
+export async function identifySongWithAI(params: {
+  apiKey: string;
+  model?: string;
+  clue: string;
+}): Promise<AiIdentifyResult> {
+  const clue = params.clue.trim();
+  if (!clue) {
+    throw new Error('請輸入空耳歌詞、片段文字或歌曲線索');
+  }
+
+  const systemPrompt = `你是精通日文、韓文、英文、華語流行歌與網路「空耳（諧音歌詞）」的資深音樂辨識專家。
+使用者會提供一段空耳諧音、片段歌詞、動漫/廣告/短影音線索，請幫他找出「最可能是哪一首歌」，並嚴格以繁體中文輸出 JSON：
+{
+  "summary": "1句總結判斷依據（例如發音對應到哪句原詞）",
+  "candidates": [
+    {
+      "name": "歌曲正式原名（利於 Spotify 搜尋）",
+      "artist": "歌手正式名稱",
+      "confidence": "高 / 中 / 低",
+      "matchedLyric": "對應到的原文歌詞或副歌片段（可附羅馬拼音）",
+      "reason": "簡短說明為何這段空耳或線索對應到這首歌"
+    }
+  ]
+}
+規則：
+1. 第一筆必須是最有把握的唯一最佳答案；若線索非常明確只回傳 1 首，若略有歧義最多補充至 3 首（按可能性由高到低）。
+2. name 與 artist 請使用 Spotify 上最標準的原文名稱（不要加多餘註解），方便直接搜尋播放。`;
+
+  const userPrompt = `請幫我辨識這是哪一首歌，線索如下：
+${clue}`;
+
+  const { data: result, usage } = await callGeminiJson<Omit<AiIdentifyResult, 'usage'>>(
+    params.apiKey,
+    systemPrompt,
+    userPrompt,
+    params.model
+  );
+
+  return {
+    summary: result.summary || '依空耳發音與歌曲線索推論出最可能的曲目：',
+    candidates: (Array.isArray(result.candidates) ? result.candidates : [])
+      .filter((c) => c && typeof c.name === 'string' && typeof c.artist === 'string')
+      .slice(0, 3),
     usage,
   };
 }
