@@ -319,9 +319,14 @@ export async function importSpotifyPlaylist(
     );
   } catch (err) {
     const msg = err instanceof Error ? err.message : '';
+    if (/403|forbidden/i.test(msg)) {
+      throw new Error(
+        'Spotify 回傳 403 Forbidden。請先點右上角設定「登出」再重新登入以套用最新權限（user-read-private）；另依 Spotify 2026 開發模式新規，僅能匯入「你自己建立或協作」的歌單。'
+      );
+    }
     if (/404|not found/i.test(msg)) {
       throw new Error(
-        'Spotify 回傳找不到此歌單 (Resource not found)。注意：Spotify 開發模式 App 無法讀取「Spotify 官方演算法/編輯歌單」（如 37i9d 開頭的精選或 Daily Mix），或未公開的他人私人歌單；請改匯入自己建立的歌單，或先在 Spotify 將曲目另存到個人歌單後再匯入。'
+        'Spotify 回傳找不到此歌單 (Resource not found)。Spotify 開發模式無法讀取官方精選／演算法歌單或無權限的私人歌單，請改匯入你自己建立的歌單。'
       );
     }
     throw err;
@@ -334,7 +339,8 @@ export async function importSpotifyPlaylist(
 
   let offset = 0;
   const limit = 100;
-  let useItemsEndpoint = false;
+  // Spotify 2026 Web API replaced /playlists/{id}/tracks with /playlists/{id}/items
+  let useLegacyTracksEndpoint = false;
 
   while (true) {
     type PageShape = {
@@ -349,27 +355,21 @@ export async function importSpotifyPlaylist(
 
     let page: PageShape;
     try {
-      const path = useItemsEndpoint
-        ? `/playlists/${playlistId}/items?limit=${limit}&offset=${offset}`
-        : `/playlists/${playlistId}/tracks?limit=${limit}&offset=${offset}&fields=total,next,items(added_at,track(id,uri,name,popularity,duration_ms,is_local,artists(id,name),album(name,release_date,images)))`;
+      const path = useLegacyTracksEndpoint
+        ? `/playlists/${playlistId}/tracks?limit=${limit}&offset=${offset}&additional_types=track`
+        : `/playlists/${playlistId}/items?limit=${limit}&offset=${offset}&additional_types=track`;
       page = await spotifyFetch<PageShape>(path);
     } catch (err) {
       const msg = err instanceof Error ? err.message : '';
-      if (!useItemsEndpoint && /404|403|not found/i.test(msg)) {
-        useItemsEndpoint = true;
-        try {
-          page = await spotifyFetch<PageShape>(
-            `/playlists/${playlistId}/items?limit=${limit}&offset=${offset}`
-          );
-        } catch (retryErr) {
-          const retryMsg = retryErr instanceof Error ? retryErr.message : '';
-          if (/404|not found/i.test(retryMsg)) {
-            throw new Error(
-              'Spotify 拒絕或找不到此歌單曲目 (Resource not found)。若是 Spotify 官方精選歌單或協作私人歌單，請先另存為個人歌單，或重新登入授權後再試。'
-            );
-          }
-          throw retryErr;
-        }
+      if (!useLegacyTracksEndpoint && /404|not found/i.test(msg)) {
+        useLegacyTracksEndpoint = true;
+        page = await spotifyFetch<PageShape>(
+          `/playlists/${playlistId}/tracks?limit=${limit}&offset=${offset}&additional_types=track`
+        );
+      } else if (/403|forbidden/i.test(msg)) {
+        throw new Error(
+          'Spotify 回傳 403 Forbidden：1) 若剛更新網頁，請先「登出」再重新登入以取得最新 user-read-private 權限；2) Spotify 2026 開發模式僅允許讀取「你自己建立或具協作權限」的歌單（無法讀取他人或 Spotify 官方歌單）。'
+        );
       } else {
         throw err;
       }

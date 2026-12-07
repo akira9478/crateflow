@@ -199,7 +199,7 @@ export function ImportPlaylistModal({
                 className="w-full h-9 px-3 rounded-md border border-slate-200 dark:border-slate-800 bg-[#F6F7F9] dark:bg-[#0B0E11] text-slate-900 dark:text-slate-100 focus:outline-none focus:border-emerald-500"
               />
               <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
-                注意：Spotify 開發模式不允許讀取「Spotify 官方演算法／編輯精選歌單」（例如 Daily Mix 或 37i9d 開頭連結會回傳 404），請使用自己或他人建立的一般歌單。
+                注意：依 Spotify 2026 開發模式新規，僅可匯入「你自己建立或具協作權限」的歌單（他人公開歌單或 Spotify 官方精選會回傳 403）。若自己的歌單仍遇到 403，請先於右上角設定登出再重新登入以更新權限。
               </p>
             </div>
 

@@ -10,6 +10,7 @@ const STORAGE_KEYS = {
 } as const;
 
 export const SPOTIFY_SCOPES = [
+  'user-read-private',
   'user-library-read',
   'playlist-read-private',
   'playlist-read-collaborative',
