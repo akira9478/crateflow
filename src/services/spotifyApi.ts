@@ -361,15 +361,24 @@ export async function getSpotifyDevices(): Promise<SpotifyDevice[]> {
   return res.devices || [];
 }
 
+export async function playTrackUrisOnSpotify(
+  trackUris: string[],
+  deviceId?: string | null
+): Promise<void> {
+  const uris = trackUris.filter(Boolean).slice(0, 50);
+  if (uris.length === 0) return;
+  const qs = deviceId ? `?device_id=${encodeURIComponent(deviceId)}` : '';
+  await spotifyFetch(`/me/player/play${qs}`, {
+    method: 'PUT',
+    body: JSON.stringify({ uris }),
+  });
+}
+
 export async function playTrackUriOnSpotify(
   trackUri: string,
   deviceId?: string | null
 ): Promise<void> {
-  const qs = deviceId ? `?device_id=${encodeURIComponent(deviceId)}` : '';
-  await spotifyFetch(`/me/player/play${qs}`, {
-    method: 'PUT',
-    body: JSON.stringify({ uris: [trackUri] }),
-  });
+  await playTrackUrisOnSpotify([trackUri], deviceId);
 }
 
 export async function pauseSpotifyPlayback(deviceId?: string | null): Promise<void> {

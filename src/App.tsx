@@ -10,6 +10,7 @@ import {
   Pause,
   Play,
   Plus,
+  RefreshCw,
   Settings,
   Sun,
   Trash2,
@@ -291,6 +292,10 @@ export default function App() {
     () => tracks.filter((t) => (t.enrichStatus ?? 0) < 2).length,
     [tracks]
   );
+  const missingTagOrAudioCount = useMemo(
+    () => tracks.filter((t) => (t.rawGenres || []).length === 0 || !t.audio).length,
+    [tracks]
+  );
 
   const filterResult = useMemo(
     () => computeFilteredLibrary(trackMap, sources, rules),
@@ -298,7 +303,6 @@ export default function App() {
   );
 
   const activeTrackId = queue.trackIds[queue.currentIndex] ?? null;
-  const activeTrack = activeTrackId ? trackMap.get(activeTrackId) ?? null : null;
 
   // Queue Persistence Helper
   const updateQueueState = useCallback(
@@ -317,29 +321,71 @@ export default function App() {
   queueRef.current = queue;
   const trackMapRef = useRef(trackMap);
   trackMapRef.current = trackMap;
-  const playerPlayUriRef = useRef<(uri: string) => Promise<boolean>>(async () => false);
+  const playerPlayUrisRef = useRef<(uris: string[]) => Promise<boolean>>(async () => false);
+
+  const buildUpcomingUris = useCallback(
+    (trackIds: string[], startIndex: number, map: Map<string, TrackMaster> = trackMapRef.current) => {
+      return trackIds
+        .slice(startIndex, startIndex + 50)
+        .map((id) => map.get(id)?.uri)
+        .filter((uri): uri is string => Boolean(uri));
+    },
+    []
+  );
+
+  const upcomingUris = useMemo(
+    () => buildUpcomingUris(queue.trackIds, queue.currentIndex, trackMap),
+    [buildUpcomingUris, queue.trackIds, queue.currentIndex, trackMap]
+  );
 
   const handleTrackEndedAutoAdvance = useCallback(() => {
     const curQ = queueRef.current;
     const nextIdx = curQ.currentIndex + 1;
     if (nextIdx >= curQ.trackIds.length) return;
 
-    const nextId = curQ.trackIds[nextIdx];
-    const nextTrack = trackMapRef.current.get(nextId);
     updateQueueState((prev) => ({ ...prev, currentIndex: nextIdx }));
-    if (nextTrack) {
-      playerPlayUriRef.current(nextTrack.uri).catch(() => {});
+    const nextUris = buildUpcomingUris(curQ.trackIds, nextIdx);
+    if (nextUris.length > 0) {
+      playerPlayUrisRef.current(nextUris).catch(() => {});
     }
-  }, [updateQueueState]);
+  }, [updateQueueState, buildUpcomingUris]);
+
+  const handleSpotifyTrackChanged = useCallback(
+    (rawTrackId: string, linkedFromId?: string | null) => {
+      const curQ = queueRef.current;
+      const curId = curQ.trackIds[curQ.currentIndex];
+      if (rawTrackId === curId || (linkedFromId && linkedFromId === curId)) return;
+
+      const nextIdx = curQ.currentIndex + 1;
+      const expectedNextId = curQ.trackIds[nextIdx];
+      if (!expectedNextId) return;
+
+      // Case A: Spotify natively advanced to our exact next queued track -> just sync UI index
+      if (rawTrackId === expectedNextId || (linkedFromId && linkedFromId === expectedNextId)) {
+        updateQueueState((prev) => ({ ...prev, currentIndex: nextIdx }));
+        return;
+      }
+
+      // Case B: User reordered / inserted Play Next after playback began (or Spotify Autoplay kicked in)
+      // -> advance to our updated expectedNextId and push the fresh upcoming queue to Spotify
+      updateQueueState((prev) => ({ ...prev, currentIndex: nextIdx }));
+      const freshUris = buildUpcomingUris(curQ.trackIds, nextIdx);
+      if (freshUris.length > 0) {
+        playerPlayUrisRef.current(freshUris).catch(() => {});
+      }
+    },
+    [updateQueueState, buildUpcomingUris]
+  );
 
   const player = useSpotifyPlayer({
     isAuthenticated,
-    activeTrackUri: activeTrack?.uri ?? null,
+    upcomingUris,
     activeTrackId,
     onTrackEnded: handleTrackEndedAutoAdvance,
+    onSpotifyTrackChanged: handleSpotifyTrackChanged,
   });
 
-  playerPlayUriRef.current = player.playUri;
+  playerPlayUrisRef.current = player.playUris;
 
   // --- Queue Interaction Handlers ---
 
@@ -348,22 +394,28 @@ export default function App() {
       const target = trackMap.get(trackId);
       if (!target) return;
 
-      updateQueueState((prev) => {
-        const existingIdx = prev.trackIds.indexOf(trackId);
-        if (existingIdx !== -1) {
-          return { ...prev, currentIndex: existingIdx };
-        }
-        const nextIds = [...prev.trackIds];
-        const insertIdx = nextIds.length === 0 ? 0 : Math.min(prev.currentIndex + 1, nextIds.length);
-        nextIds.splice(insertIdx, 0, trackId);
-        return { ...prev, trackIds: nextIds, currentIndex: insertIdx };
-      });
+      const prev = queueRef.current;
+      const existingIdx = prev.trackIds.indexOf(trackId);
+      let nextIds: string[];
+      let nextIdx: number;
+
+      if (existingIdx !== -1) {
+        nextIds = prev.trackIds;
+        nextIdx = existingIdx;
+      } else {
+        nextIds = [...prev.trackIds];
+        nextIdx = nextIds.length === 0 ? 0 : Math.min(prev.currentIndex + 1, nextIds.length);
+        nextIds.splice(nextIdx, 0, trackId);
+      }
+
+      updateQueueState((q) => ({ ...q, trackIds: nextIds, currentIndex: nextIdx }));
 
       if (player.mode !== 'embed') {
-        player.playUri(target.uri).catch(() => {});
+        const uris = buildUpcomingUris(nextIds, nextIdx, trackMap);
+        player.playUris(uris.length > 0 ? uris : [target.uri]).catch(() => {});
       }
     },
-    [trackMap, updateQueueState, player]
+    [trackMap, updateQueueState, player, buildUpcomingUris]
   );
 
   const handlePlayNextInsert = useCallback(
@@ -399,12 +451,14 @@ export default function App() {
       const targetId = queue.trackIds[index];
       if (!targetId) return;
       updateQueueState((prev) => ({ ...prev, currentIndex: index }));
-      const target = trackMap.get(targetId);
-      if (target && player.mode !== 'embed') {
-        player.playUri(target.uri).catch(() => {});
+      if (player.mode !== 'embed') {
+        const uris = buildUpcomingUris(queue.trackIds, index, trackMap);
+        if (uris.length > 0) {
+          player.playUris(uris).catch(() => {});
+        }
       }
     },
-    [queue.trackIds, updateQueueState, trackMap, player]
+    [queue.trackIds, updateQueueState, trackMap, player, buildUpcomingUris]
   );
 
   const handlePrevTrack = useCallback(() => {
@@ -578,6 +632,36 @@ export default function App() {
 
   // --- Background Enrichment Worker Controls ---
 
+  const startEnrichWorker = async (totalToProcess: number) => {
+    const worker = workerRef.current;
+    if (!worker) return;
+
+    let token = '';
+    if (isAuthenticated) {
+      try {
+        token = await getValidAccessToken();
+      } catch {
+        // ReccoBeats / MusicBrainz / Last.fm can still run even if Spotify token is unavailable
+      }
+    }
+
+    setEnrichProgress({
+      running: true,
+      paused: false,
+      stage: 'spotify_artists',
+      processed: 0,
+      total: totalToProcess,
+      message: '啟動背景分析管線...',
+    });
+
+    worker.postMessage({
+      type: 'START',
+      accessToken: token,
+      lastFmApiKey: getLastFmApiKey(),
+      tagProvider: getTagEnrichProvider(),
+    });
+  };
+
   const handleToggleEnrichWorker = async () => {
     const worker = workerRef.current;
     if (!worker) return;
@@ -594,30 +678,29 @@ export default function App() {
       return;
     }
 
-    let token = '';
-    if (isAuthenticated) {
-      try {
-        token = await getValidAccessToken();
-      } catch {
-        // ReccoBeats & Last.fm can still run even if Spotify token is unavailable
-      }
+    await startEnrichWorker(pendingEnrichCount);
+  };
+
+  const handleReEnrichIncomplete = async () => {
+    if (enrichProgress.running) return;
+    const toReset: TrackMaster[] = tracks
+      .filter((t) => (t.rawGenres || []).length === 0 || !t.audio)
+      .map((t) => ({
+        ...t,
+        // Keep existing audio features when only genres are missing (status 1 skips ReccoBeats)
+        enrichStatus: t.audio ? 1 : 0,
+      }));
+
+    if (toReset.length === 0) {
+      showToast('所有曲目皆已有曲風標籤與音訊特徵，無需補跑', 'info');
+      return;
     }
 
-    setEnrichProgress({
-      running: true,
-      paused: false,
-      stage: 'spotify_artists',
-      processed: 0,
-      total: pendingEnrichCount,
-      message: '啟動背景分析管線...',
-    });
-
-    worker.postMessage({
-      type: 'START',
-      accessToken: token,
-      lastFmApiKey: getLastFmApiKey(),
-      tagProvider: getTagEnrichProvider(),
-    });
+    await upsertTracks(toReset);
+    const resetMap = new Map(toReset.map((t) => [t.id, t]));
+    setTracks((prev) => prev.map((t) => resetMap.get(t.id) ?? t));
+    showToast(`已將 ${toReset.length} 首缺標籤/音訊曲目重新排入分析（保留自訂標籤）`, 'info');
+    await startEnrichWorker(toReset.length);
   };
 
   // --- Source Pool, Views & Track Manual Edit ---
@@ -886,6 +969,18 @@ export default function App() {
                 </div>
               )}
             </div>
+
+            {!enrichProgress.running && missingTagOrAudioCount > 0 && (
+              <button
+                type="button"
+                onClick={handleReEnrichIncomplete}
+                title="將缺少曲風標籤或音訊特徵的舊曲目重新排入背景分析（保留既有 BPM、歌單與自訂標籤）"
+                className="h-8 px-2.5 inline-flex items-center gap-1.5 text-xs font-medium rounded-md border border-slate-200 dark:border-slate-800 bg-[#F6F7F9] dark:bg-[#0B0E11] text-slate-700 dark:text-slate-200 hover:border-emerald-500 hover:text-emerald-700 dark:hover:text-emerald-400 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <RefreshCw className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                補跑缺標籤 ({missingTagOrAudioCount})
+              </button>
+            )}
           </div>
 
           {/* JSON Export / Import */}

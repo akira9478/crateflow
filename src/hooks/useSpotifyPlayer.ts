@@ -3,7 +3,7 @@ import {
   getCurrentPlaybackState,
   getSpotifyDevices,
   pauseSpotifyPlayback,
-  playTrackUriOnSpotify,
+  playTrackUrisOnSpotify,
   resumeSpotifyPlayback,
   seekSpotifyPlayback,
 } from '../services/spotifyApi';
@@ -63,16 +63,18 @@ export function detectIsIosDevice(): boolean {
 
 interface UseSpotifyPlayerOptions {
   isAuthenticated: boolean;
-  activeTrackUri: string | null;
+  upcomingUris: string[];
   activeTrackId: string | null;
   onTrackEnded: () => void;
+  onSpotifyTrackChanged: (trackId: string, linkedFromId?: string | null) => void;
 }
 
 export function useSpotifyPlayer({
   isAuthenticated,
-  activeTrackUri,
+  upcomingUris,
   activeTrackId,
   onTrackEnded,
+  onSpotifyTrackChanged,
 }: UseSpotifyPlayerOptions) {
   const isIos = detectIsIosDevice();
   const [sdkReady, setSdkReady] = useState(false);
@@ -88,18 +90,32 @@ export function useSpotifyPlayer({
   const playerRef = useRef<SpotifyPlayerInstance | null>(null);
   const onTrackEndedRef = useRef(onTrackEnded);
   onTrackEndedRef.current = onTrackEnded;
+  const onSpotifyTrackChangedRef = useRef(onSpotifyTrackChanged);
+  onSpotifyTrackChangedRef.current = onSpotifyTrackChanged;
 
-  const prevStateRef = useRef<{
-    paused: boolean;
+  // Tracks active playback progress without being wiped by intermediate loading/paused frames
+  const playbackAnchorRef = useRef<{
+    hasPlayed: boolean;
     position: number;
     duration: number;
     trackId: string | null;
     timestamp: number;
-  }>({ paused: true, position: 0, duration: 0, trackId: null, timestamp: 0 });
+  }>({ hasPlayed: false, position: 0, duration: 0, trackId: null, timestamp: 0 });
 
   const lastEndedGuardRef = useRef<string>('');
+  const suppressSyncUntilRef = useRef<number>(0);
   const activeTrackIdRef = useRef(activeTrackId);
   activeTrackIdRef.current = activeTrackId;
+
+  useEffect(() => {
+    playbackAnchorRef.current = {
+      hasPlayed: false,
+      position: 0,
+      duration: 0,
+      trackId: activeTrackId,
+      timestamp: 0,
+    };
+  }, [activeTrackId]);
 
   const refreshDevices = useCallback(async () => {
     if (!isAuthenticated) return;
@@ -177,50 +193,66 @@ export function useSpotifyPlayer({
         const state = rawState as SpotifyWebPlaybackState;
         const now = Date.now();
         const currentTrack = state.track_window?.current_track;
-        const currentTrackId = currentTrack?.linked_from?.id ?? currentTrack?.id ?? null;
         const rawCurrentId = currentTrack?.id ?? null;
-        const prev = prevStateRef.current;
+        const linkedFromId = currentTrack?.linked_from?.id ?? null;
+        const activeId = activeTrackIdRef.current;
 
         setIsPlaying(!state.paused);
         setPositionMs(state.position ?? 0);
         setDurationMs(state.duration ?? 0);
 
-        // Reliable end-of-track detection:
-        // Spotify SDK does not emit periodic position updates during playback, so prev.position
-        // can still be 0 from track start. Estimate elapsed playback time using prev.timestamp.
-        const wasPlaying = !prev.paused;
-        const elapsedSinceLastEvent = prev.timestamp > 0 ? Math.max(0, now - prev.timestamp) : 0;
-        const estimatedPos = prev.position + elapsedSinceLastEvent;
-        const effectiveDuration = prev.duration || state.duration || 0;
-        const reachedNearEnd =
-          effectiveDuration > 0 && estimatedPos >= Math.max(1500, effectiveDuration - 6000);
-        const stoppedAtStart = state.paused && state.position === 0 && !state.loading;
-        const movedToPrevious = Boolean(
-          prev.trackId &&
-            state.track_window?.previous_tracks?.some((t) => t.id === prev.trackId)
-        );
-        const matchesActiveTrack = Boolean(
-          activeTrackIdRef.current &&
-            (currentTrackId === activeTrackIdRef.current ||
-              rawCurrentId === activeTrackIdRef.current ||
-              prev.trackId === activeTrackIdRef.current)
+        const matchesActive = Boolean(
+          activeId && (rawCurrentId === activeId || linkedFromId === activeId)
         );
 
-        if (wasPlaying && stoppedAtStart && (reachedNearEnd || movedToPrevious) && matchesActiveTrack) {
-          const guardKey = `${activeTrackIdRef.current}:${Math.floor(now / 3000)}`;
-          if (lastEndedGuardRef.current !== guardKey) {
-            lastEndedGuardRef.current = guardKey;
-            onTrackEndedRef.current();
-          }
+        // 1. Native Spotify multi-URI queue transition: Spotify moved to a new track
+        if (matchesActive) {
+          suppressSyncUntilRef.current = 0;
+        } else if (
+          rawCurrentId &&
+          !state.loading &&
+          now >= suppressSyncUntilRef.current
+        ) {
+          suppressSyncUntilRef.current = now + 1500;
+          onSpotifyTrackChangedRef.current(rawCurrentId, linkedFromId);
+          return;
         }
 
-        prevStateRef.current = {
-          paused: state.paused,
-          position: state.position ?? 0,
-          duration: state.duration ?? 0,
-          trackId: currentTrackId,
-          timestamp: now,
-        };
+        const anchor = playbackAnchorRef.current;
+
+        // 2. Record playing anchor (never cleared by intermediate loading/paused events)
+        if (!state.paused) {
+          playbackAnchorRef.current = {
+            hasPlayed: true,
+            position: state.position ?? 0,
+            duration: state.duration ?? anchor.duration,
+            trackId: activeId,
+            timestamp: now,
+          };
+          return;
+        }
+
+        // 3. End-of-batch / single-track completion fallback
+        if (state.paused && state.position === 0 && !state.loading && anchor.hasPlayed) {
+          const elapsed = anchor.timestamp > 0 ? Math.max(0, now - anchor.timestamp) : 0;
+          const estimatedPos = anchor.position + elapsed;
+          const effectiveDuration = anchor.duration || state.duration || 0;
+          const reachedNearEnd =
+            effectiveDuration > 0 && estimatedPos >= Math.max(1500, effectiveDuration - 7000);
+          const movedToPrevious = Boolean(
+            activeId &&
+              state.track_window?.previous_tracks?.some((t) => t.id === activeId || t.id === rawCurrentId)
+          );
+
+          if ((reachedNearEnd || movedToPrevious) && matchesActive) {
+            const guardKey = `end:${activeId}:${Math.floor(now / 3000)}`;
+            if (lastEndedGuardRef.current !== guardKey) {
+              lastEndedGuardRef.current = guardKey;
+              playbackAnchorRef.current.hasPlayed = false;
+              onTrackEndedRef.current();
+            }
+          }
+        }
       });
 
       player.connect();
@@ -263,19 +295,18 @@ export function useSpotifyPlayer({
     return () => window.clearInterval(timer);
   }, [isPlaying, durationMs]);
 
-  // Spotify Connect polling fallback: runs whenever playing via iOS or an external Spotify device
-  // (or before the browser SDK has finished connecting), keeping progress & auto-advance working.
+  // Spotify Connect polling: syncs track changes, progress & end-of-batch when playing on iOS / external app
   useEffect(() => {
     if (!isAuthenticated || forceEmbedFallback || isUsingSdkDevice) return;
     if (!isPlaying) return;
 
-    let lastWasPlaying = true;
     let lastProgress = 0;
     let lastDuration = 0;
 
     const interval = window.setInterval(async () => {
       const state = await getCurrentPlaybackState();
       if (!state) return;
+      const now = Date.now();
       const curId = state.item?.id ?? null;
       const dur = state.item?.duration_ms ?? 0;
       const prog = state.progress_ms ?? 0;
@@ -283,25 +314,37 @@ export function useSpotifyPlayer({
       setDurationMs(dur);
       setIsPlaying(state.is_playing);
 
+      // Sync if external Spotify App natively moved to the next queued track
+      if (
+        curId &&
+        activeTrackIdRef.current &&
+        curId !== activeTrackIdRef.current &&
+        now >= suppressSyncUntilRef.current
+      ) {
+        suppressSyncUntilRef.current = now + 2000;
+        onSpotifyTrackChangedRef.current(curId, null);
+        lastProgress = prog;
+        lastDuration = dur;
+        return;
+      }
+
       const nearEndBeforeStop =
-        lastWasPlaying && lastDuration > 0 && lastProgress >= Math.max(1500, lastDuration - 6000);
-      const endedOnExternalDevice =
+        lastDuration > 0 && lastProgress >= Math.max(1500, lastDuration - 7000);
+      if (
         activeTrackIdRef.current &&
         curId === activeTrackIdRef.current &&
         !state.is_playing &&
         prog === 0 &&
         dur > 0 &&
-        (nearEndBeforeStop || lastProgress > 0);
-
-      if (endedOnExternalDevice) {
-        const guardKey = `connect:${curId}:${Math.floor(Date.now() / 4000)}`;
+        nearEndBeforeStop
+      ) {
+        const guardKey = `connect:${curId}:${Math.floor(now / 4000)}`;
         if (lastEndedGuardRef.current !== guardKey) {
           lastEndedGuardRef.current = guardKey;
           onTrackEndedRef.current();
         }
       }
 
-      lastWasPlaying = state.is_playing;
       lastProgress = prog;
       lastDuration = dur;
     }, 2500);
@@ -309,15 +352,16 @@ export function useSpotifyPlayer({
     return () => window.clearInterval(interval);
   }, [isAuthenticated, forceEmbedFallback, isUsingSdkDevice, isPlaying]);
 
-  const playUri = useCallback(
-    async (uri: string) => {
-      if (!isAuthenticated || forceEmbedFallback) return false;
+  const playUris = useCallback(
+    async (uris: string[]) => {
+      if (!isAuthenticated || forceEmbedFallback || uris.length === 0) return false;
       try {
         setPlayerError(null);
+        suppressSyncUntilRef.current = Date.now() + 2500;
         if (playerRef.current?.activateElement) {
           playerRef.current.activateElement().catch(() => {});
         }
-        await playTrackUriOnSpotify(uri, targetDeviceId);
+        await playTrackUrisOnSpotify(uris, targetDeviceId);
         setPositionMs(0);
         setIsPlaying(true);
         return true;
@@ -333,6 +377,8 @@ export function useSpotifyPlayer({
     [isAuthenticated, forceEmbedFallback, targetDeviceId]
   );
 
+  const playUri = useCallback((uri: string) => playUris([uri]), [playUris]);
+
   const togglePlay = useCallback(async () => {
     if (!isAuthenticated || forceEmbedFallback) return;
     try {
@@ -341,8 +387,9 @@ export function useSpotifyPlayer({
         playerRef.current.activateElement().catch(() => {});
       }
       if (isUsingSdkDevice && playerRef.current) {
-        if (!isPlaying && positionMs === 0 && activeTrackUri) {
-          await playTrackUriOnSpotify(activeTrackUri, sdkDeviceId);
+        if (!isPlaying && positionMs === 0 && upcomingUris.length > 0) {
+          suppressSyncUntilRef.current = Date.now() + 2500;
+          await playTrackUrisOnSpotify(upcomingUris, sdkDeviceId);
           setIsPlaying(true);
         } else {
           await playerRef.current.togglePlay();
@@ -351,8 +398,9 @@ export function useSpotifyPlayer({
         if (isPlaying) {
           await pauseSpotifyPlayback(targetDeviceId);
           setIsPlaying(false);
-        } else if (activeTrackUri && positionMs === 0) {
-          await playTrackUriOnSpotify(activeTrackUri, targetDeviceId);
+        } else if (upcomingUris.length > 0 && positionMs === 0) {
+          suppressSyncUntilRef.current = Date.now() + 2500;
+          await playTrackUrisOnSpotify(upcomingUris, targetDeviceId);
           setIsPlaying(true);
         } else {
           await resumeSpotifyPlayback(targetDeviceId);
@@ -375,7 +423,7 @@ export function useSpotifyPlayer({
     sdkDeviceId,
     isPlaying,
     positionMs,
-    activeTrackUri,
+    upcomingUris,
   ]);
 
   const seekTo = useCallback(
@@ -390,13 +438,12 @@ export function useSpotifyPlayer({
         } else {
           await seekSpotifyPlayback(clamped, targetDeviceId);
         }
-        prevStateRef.current = {
-          ...prevStateRef.current,
+        playbackAnchorRef.current = {
+          ...playbackAnchorRef.current,
           position: clamped,
           timestamp: Date.now(),
         };
       } catch {
-        // Fallback to Web API seek if SDK seek rejects (e.g., player not yet transferred)
         try {
           await seekSpotifyPlayback(clamped, targetDeviceId);
         } catch {
@@ -430,6 +477,7 @@ export function useSpotifyPlayer({
     forceEmbedFallback,
     setForceEmbedFallback,
     playUri,
+    playUris,
     togglePlay,
     seekTo,
   };

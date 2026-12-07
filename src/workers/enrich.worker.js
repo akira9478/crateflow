@@ -588,10 +588,14 @@ async function runEnrichmentPipeline() {
           if (paused) break;
           const track = needStage3Tracks[i];
           const startTs = Date.now();
-          const newTags = await fetchMusicBrainzTags(track.artists?.[0] || '', track.name);
+          let madeNetworkCall = false;
 
-          if (newTags.length > 0) {
-            track.rawGenres = Array.from(new Set([...(track.rawGenres || []), ...newTags]));
+          if ((track.rawGenres || []).length === 0) {
+            madeNetworkCall = true;
+            const newTags = await fetchMusicBrainzTags(track.artists?.[0] || '', track.name);
+            if (newTags.length > 0) {
+              track.rawGenres = Array.from(new Set([...(track.rawGenres || []), ...newTags]));
+            }
           }
           track.moodCategory = classifyMood(track.audio, track.name, track.albumName);
           track.normalizedCulture = classifyCulture(
@@ -618,7 +622,7 @@ async function runEnrichmentPipeline() {
             });
           }
 
-          if (i + 1 < needStage3Tracks.length && !paused) {
+          if (madeNetworkCall && i + 1 < needStage3Tracks.length && !paused) {
             const elapsed = Date.now() - startTs;
             if (elapsed < 1100) {
               await sleep(1100 - elapsed);
