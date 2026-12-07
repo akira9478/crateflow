@@ -4,11 +4,13 @@ import {
   getLastFmApiKey,
   getRedirectUri,
   getSpotifyClientId,
+  getTagEnrichProvider,
   setLastFmApiKey,
   setSpotifyClientId,
+  setTagEnrichProvider,
   SPOTIFY_SCOPES,
 } from '../services/spotifyAuth';
-import type { SpotifyUserProfile } from '../types/music';
+import type { SpotifyUserProfile, TagEnrichProvider } from '../types/music';
 
 interface SpotifySettingsModalProps {
   open: boolean;
@@ -30,6 +32,7 @@ export function SpotifySettingsModal({
   onSavedKeys,
 }: SpotifySettingsModalProps) {
   const [clientId, setClientId] = useState(() => getSpotifyClientId());
+  const [tagProvider, setTagProvider] = useState<TagEnrichProvider>(() => getTagEnrichProvider());
   const [lastFmKey, setLastFmKey] = useState(() => getLastFmApiKey());
   const [copied, setCopied] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -51,6 +54,7 @@ export function SpotifySettingsModal({
 
   const handleSaveOnly = () => {
     setSpotifyClientId(clientId);
+    setTagEnrichProvider(tagProvider);
     setLastFmApiKey(lastFmKey);
     onSavedKeys();
     onClose();
@@ -63,6 +67,7 @@ export function SpotifySettingsModal({
       return;
     }
     setSpotifyClientId(clientId);
+    setTagEnrichProvider(tagProvider);
     setLastFmApiKey(lastFmKey);
     setSubmitting(true);
     try {
@@ -186,22 +191,56 @@ export function SpotifySettingsModal({
             </p>
           </div>
 
-          {/* Optional Last.fm API Key */}
-          <div className="space-y-1.5 pt-2 border-t border-slate-200 dark:border-slate-800">
-            <label
-              htmlFor="lastfm-api-key"
-              className="block font-medium text-slate-700 dark:text-slate-200"
-            >
-              3. Last.fm 免費 API Key（選填，用於第三層社群標籤補強）
-            </label>
-            <input
-              id="lastfm-api-key"
-              type="text"
-              value={lastFmKey}
-              onChange={(e) => setLastFmKey(e.target.value)}
-              placeholder="選填：未填寫時背景分析仍會執行 Spotify 歌手與 ReccoBeats 音訊特徵"
-              className="w-full h-9 px-3 font-mono-nums text-xs rounded-md border border-slate-200 dark:border-slate-800 bg-[#F6F7F9] dark:bg-[#0B0E11] text-slate-900 dark:text-slate-100 focus:outline-none focus:border-emerald-500"
-            />
+          {/* Stage 3 Tag Enrichment Provider (MusicBrainz free / Last.fm / Off) */}
+          <div className="space-y-2 pt-2 border-t border-slate-200 dark:border-slate-800">
+            <span className="block font-medium text-slate-700 dark:text-slate-200">
+              3. 第三層曲風標籤來源（背景分析補強）
+            </span>
+            <div className="grid grid-cols-3 gap-1.5">
+              {(
+                [
+                  { id: 'musicbrainz', label: 'MusicBrainz (免費)' },
+                  { id: 'lastfm', label: 'Last.fm (需 Key)' },
+                  { id: 'none', label: '關閉' },
+                ] as { id: TagEnrichProvider; label: string }[]
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setTagProvider(opt.id)}
+                  className={`h-8 px-2 text-[11px] font-medium rounded-md border transition-colors cursor-pointer ${
+                    tagProvider === opt.id
+                      ? 'bg-emerald-700 dark:bg-emerald-600 text-white border-emerald-700 dark:border-emerald-600'
+                      : 'bg-[#F6F7F9] dark:bg-[#0B0E11] text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-800 hover:border-emerald-500'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+
+            {tagProvider === 'musicbrainz' && (
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
+                使用開源免費的 MusicBrainz API，無需申請 API Key；背景分析將依規範以每秒 1 次請求補齊無曲風歌曲並自動寫入斷點。
+              </p>
+            )}
+
+            {tagProvider === 'lastfm' && (
+              <input
+                id="lastfm-api-key"
+                type="text"
+                value={lastFmKey}
+                onChange={(e) => setLastFmKey(e.target.value)}
+                placeholder="貼上 Last.fm API Key（未填時將僅執行 Spotify 與 ReccoBeats）"
+                className="w-full h-9 px-3 font-mono-nums text-xs rounded-md border border-slate-200 dark:border-slate-800 bg-[#F6F7F9] dark:bg-[#0B0E11] text-slate-900 dark:text-slate-100 focus:outline-none focus:border-emerald-500"
+              />
+            )}
+
+            {tagProvider === 'none' && (
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                關閉第三層查詢，背景分析僅執行 Spotify 歌手曲風與 ReccoBeats 音訊特徵（速度最快）。
+              </p>
+            )}
           </div>
 
           {error && (

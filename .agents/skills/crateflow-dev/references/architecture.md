@@ -19,7 +19,7 @@ Instantiated in `src/App.tsx` via `new Worker(new URL('./workers/enrich.worker.j
 
 1. **Stage 1 (`spotify_artists`)**: Batches unique `artistIds` (50/request) against `GET https://api.spotify.com/v1/artists` (handles `429 Retry-After`) to populate `rawGenres`.
 2. **Stage 2 (`reccobeats`)**: Batches `track.id`s (30/request, concurrency 3) against keyless `GET https://api.reccobeats.com/v1/audio-features` to populate `energy`, `tempo`, `valence`, `instrumentalness`, `acousticness`, `danceability`. Advances `enrichStatus` to `1` (if Last.fm needed) or `2`.
-3. **Stage 3 (`lastfm`)**: When `lastFmApiKey` is set and `rawGenres` is still empty, queries `https://ws.audioscrobbler.com/2.0/?method=track.getTopTags` (concurrency 3, min 300ms interval), filters noisy tags, runs `classifyMood` + `classifyCulture` (`5` cultures: `日系 | 華語 | 韓系 | 歐美 | 純器樂`; `4` moods: `高燃 / 運動 | 輕快 / 律動 | 專注 / 純音樂 | 深夜 / 舒緩`), and sets `enrichStatus = 2`.
+3. **Stage 3 (`musicbrainz` / `lastfm`)**: Configurable via `crateflow_tag_provider` (`musicbrainz` default free keyless, `lastfm`, or `none`). For `musicbrainz`, sequentially queries `https://musicbrainz.org/ws/2/recording` (with in-memory cached `artist` fallback) at 1 req / 1.1s with `503` backoff and checkpoints every 5 tracks. For `lastfm` (when `lastFmApiKey` is set), queries `https://ws.audioscrobbler.com/2.0/?method=track.getTopTags` (concurrency 3, min 300ms interval). Filters noisy tags, runs `classifyMood` + `classifyCulture` (`5` cultures: `日系 | 華語 | 韓系 | 歐美 | 純器樂`; `4` moods: `高燃 / 運動 | 輕快 / 律動 | 專注 / 純音樂 | 深夜 / 舒緩`), and sets `enrichStatus = 2`.
 
 ## 3. Faceted Intersection Filter Engine (`src/utils/filterEngine.ts`)
 

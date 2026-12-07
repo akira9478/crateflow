@@ -21,7 +21,7 @@
 - **三階段背景 Web Worker 斷點分析管線**（`enrich.worker.js`）：
   1. **Spotify Artists 批次曲風查詢**（50 首/批）
   2. **ReccoBeats 音訊特徵補齊**（BPM 節奏、Energy 能量、Danceability、Valence、Acousticness、Instrumentalness，免金鑰批次查詢）
-  3. **Last.fm 社群標籤補強**（選配 API Key，自動限流）與規則引擎自動歸類為 **5 大文化圈**（日系、華語、韓系、歐美、純器樂）及 **4 大能量情境**（高燃/運動、輕快/律動、專注/純音樂、深夜/舒緩），支援隨時暫停與跨重整斷點續跑。
+  3. **MusicBrainz（預設免費免 Key）或 Last.fm 社群標籤補強**（自動限流與快取）與規則引擎自動歸類為 **5 大文化圈**（日系、華語、韓系、歐美、純器樂）及 **4 大能量情境**（高燃/運動、輕快/律動、專注/純音樂、深夜/舒緩），支援隨時暫停與跨重整斷點續跑。
 - **多來源交集篩選與虛擬捲動清單**：
   - 支援多歌單來源池聯集、動態計算各維度剩餘曲數、BPM 雙滑桿區間、加入日期區間、關鍵字搜尋與「**排除已按讚（新歌挖寶）**」，搭配 60fps 虛擬捲動清單流暢瀏覽數千首曲目。
 - **個人排行榜與洞察分析**：
@@ -41,7 +41,7 @@
 | **建置工具** | Vite 8 (`@vitejs/plugin-react`)、ES Module Web Worker |
 | **樣式與圖示** | Tailwind CSS v4 (`@tailwindcss/vite`)、Lucide Icons (`lucide-react`) |
 | **本地儲存** | 瀏覽器原生 IndexedDB (`crateflow_spotify_db`) + `localStorage` |
-| **外部串接** | Spotify Web API & Web Playback SDK (OAuth 2.0 PKCE)、ReccoBeats API、Last.fm API（選配） |
+| **外部串接** | Spotify Web API & Web Playback SDK (OAuth 2.0 PKCE)、ReccoBeats API、MusicBrainz API（免費免 Key）/ Last.fm API（選配） |
 
 ---
 

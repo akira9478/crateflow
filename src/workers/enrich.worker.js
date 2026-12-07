@@ -2,8 +2,8 @@
 // Pipeline:
 //   Stage 1: Spotify Artists batch (50 IDs/batch) -> genres
 //   Stage 2: ReccoBeats Audio Features batch (30 IDs/batch, max 3 concurrent) -> energy, tempo, valence, etc.
-//   Stage 3: Last.fm track.getTopTags (optional key, concurrency 3, interval 300ms) -> supplementary tags
-// Checkpoint writes directly to IndexedDB every 10-20 tracks & supports pause/resume across reloads.
+//   Stage 3: MusicBrainz (free, keyless, 1 req/1.1s) OR Last.fm (optional key, concurrency 3, 300ms) -> supplementary tags
+// Checkpoint writes directly to IndexedDB & supports pause/resume across reloads.
 
 const DB_NAME = 'crateflow_spotify_db';
 const DB_VERSION = 1;
@@ -170,6 +170,8 @@ let paused = false;
 let running = false;
 let spotifyAccessToken = '';
 let lastFmApiKey = '';
+let tagProvider = 'musicbrainz';
+const musicBrainzArtistTagCache = new Map();
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -269,7 +271,84 @@ async function fetchReccoBeatsBatch(trackIds) {
   return featureMap;
 }
 
-// --- Stage 3: Last.fm Track Top Tags (Concurrency = 3, Interval = 300ms) ---
+// --- Stage 3A: MusicBrainz Recording & Artist Tags (Free, Keyless, 1 req / 1.1s) ---
+
+function sanitizeLuceneTerm(str) {
+  return String(str || '')
+    .replace(/[+\-&|!(){}[\]^"~*?:\\/]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function normalizeTagList(rawTags) {
+  if (!Array.isArray(rawTags)) return [];
+  return [...rawTags]
+    .sort((a, b) => Number(b?.count || 0) - Number(a?.count || 0))
+    .slice(0, 8)
+    .map((t) => String(t?.name || '').trim().toLowerCase())
+    .filter((t) => t.length >= 2 && t.length <= 32 && !NOISY_LASTFM_TAGS.has(t));
+}
+
+async function fetchMusicBrainzJson(url) {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const res = await fetch(url, {
+      headers: { Accept: 'application/json' },
+    });
+    if (res.status === 503 && attempt === 0) {
+      await sleep(1600);
+      continue;
+    }
+    if (!res.ok) return null;
+    return res.json();
+  }
+  return null;
+}
+
+async function fetchMusicBrainzTags(artist, trackName) {
+  const cleanArtist = sanitizeLuceneTerm(artist);
+  const cleanTrack = sanitizeLuceneTerm(trackName);
+  if (!cleanArtist && !cleanTrack) return [];
+
+  try {
+    const queryParts = [];
+    if (cleanTrack) queryParts.push(`recording:"${cleanTrack}"`);
+    if (cleanArtist) queryParts.push(`artist:"${cleanArtist}"`);
+    const recUrl = `https://musicbrainz.org/ws/2/recording?query=${encodeURIComponent(
+      queryParts.join(' AND ')
+    )}&fmt=json&limit=3`;
+    const recData = await fetchMusicBrainzJson(recUrl);
+    const recordings = Array.isArray(recData?.recordings) ? recData.recordings : [];
+    const gathered = [];
+    for (const rec of recordings) {
+      if (Array.isArray(rec?.tags)) {
+        gathered.push(...rec.tags);
+      }
+    }
+    const recTags = normalizeTagList(gathered);
+    if (recTags.length > 0) return recTags;
+
+    // Fallback to artist-level tags (cached per artist during worker session)
+    if (cleanArtist) {
+      const cacheKey = cleanArtist.toLowerCase();
+      if (musicBrainzArtistTagCache.has(cacheKey)) {
+        return musicBrainzArtistTagCache.get(cacheKey);
+      }
+      await sleep(1100);
+      const artUrl = `https://musicbrainz.org/ws/2/artist?query=${encodeURIComponent(
+        `artist:"${cleanArtist}"`
+      )}&fmt=json&limit=1`;
+      const artData = await fetchMusicBrainzJson(artUrl);
+      const artTags = normalizeTagList(artData?.artists?.[0]?.tags);
+      musicBrainzArtistTagCache.set(cacheKey, artTags);
+      return artTags;
+    }
+    return [];
+  } catch {
+    return [];
+  }
+}
+
+// --- Stage 3B: Last.fm Track Top Tags (Concurrency = 3, Interval = 300ms) ---
 
 async function fetchLastFmTags(artist, trackName) {
   if (!lastFmApiKey || !artist || !trackName) return [];
@@ -442,8 +521,11 @@ async function runEnrichmentPipeline() {
             track.albumName,
             track.audio
           );
-          const needsLastFm = Boolean(lastFmApiKey) && (track.rawGenres || []).length === 0;
-          track.enrichStatus = needsLastFm ? 1 : 2;
+          const stage3Enabled =
+            tagProvider === 'musicbrainz' ||
+            (tagProvider === 'lastfm' && Boolean(lastFmApiKey));
+          const needsStage3 = stage3Enabled && (track.rawGenres || []).length === 0;
+          track.enrichStatus = needsStage3 ? 1 : 2;
           track.updatedAt = Date.now();
           checkpointBuffer.push(track);
           if (track.enrichStatus === 2) {
@@ -478,33 +560,36 @@ async function runEnrichmentPipeline() {
     }
 
     // ---------------------------------------------------------
-    // STAGE 3: Last.fm Community Tags (Concurrency = 3, Interval = 300ms)
+    // STAGE 3: Community Tags (MusicBrainz 1 req/1.1s OR Last.fm 3 req/300ms)
     // ---------------------------------------------------------
-    const needLastFmTracks = pendingTracks.filter((t) => (t.enrichStatus ?? 0) < 2);
+    const needStage3Tracks = pendingTracks.filter((t) => (t.enrichStatus ?? 0) < 2);
 
-    if (needLastFmTracks.length > 0) {
+    if (needStage3Tracks.length > 0) {
+      const useMusicBrainz = tagProvider === 'musicbrainz';
+      const useLastFm = tagProvider === 'lastfm' && Boolean(lastFmApiKey);
+      const stageName = useMusicBrainz ? 'musicbrainz' : 'lastfm';
+
       postProgress({
-        stage: 'lastfm',
+        stage: stageName,
         processed: processedCount,
         total,
-        message: lastFmApiKey
-          ? `階段 3/3：查詢 Last.fm 社群標籤（限流 3/秒，待補 ${needLastFmTracks.length} 首）...`
-          : '階段 3/3：完成最終規則分類寫入...',
+        message: useMusicBrainz
+          ? `階段 3/3：查詢 MusicBrainz 免費曲風標籤（1 次/秒，待補 ${needStage3Tracks.length} 首）...`
+          : useLastFm
+            ? `階段 3/3：查詢 Last.fm 社群標籤（限流 3/秒，待補 ${needStage3Tracks.length} 首）...`
+            : '階段 3/3：完成最終規則分類寫入...',
         updatedTracks: [],
       });
 
       const checkpointBuffer = [];
-      for (let i = 0; i < needLastFmTracks.length; i += 3) {
-        if (paused) break;
-        const slice = needLastFmTracks.slice(i, i + 3);
-        const startTs = Date.now();
 
-        const tagLists = lastFmApiKey
-          ? await Promise.all(slice.map((t) => fetchLastFmTags(t.artists?.[0] || '', t.name)))
-          : slice.map(() => []);
+      if (useMusicBrainz) {
+        for (let i = 0; i < needStage3Tracks.length; i++) {
+          if (paused) break;
+          const track = needStage3Tracks[i];
+          const startTs = Date.now();
+          const newTags = await fetchMusicBrainzTags(track.artists?.[0] || '', track.name);
 
-        slice.forEach((track, idx) => {
-          const newTags = tagLists[idx] || [];
           if (newTags.length > 0) {
             track.rawGenres = Array.from(new Set([...(track.rawGenres || []), ...newTags]));
           }
@@ -520,25 +605,73 @@ async function runEnrichmentPipeline() {
           track.updatedAt = Date.now();
           checkpointBuffer.push(track);
           processedCount++;
-        });
 
-        if (checkpointBuffer.length >= 12 || i + 3 >= needLastFmTracks.length) {
-          const toSave = checkpointBuffer.splice(0, checkpointBuffer.length);
-          await saveTracksCheckpoint(db, toSave);
-          postProgress({
-            stage: 'lastfm',
-            processed: processedCount,
-            total,
-            message: `階段 3/3：社群標籤與分類進度（${processedCount}/${total}）`,
-            updatedTracks: toSave,
-          });
+          if (checkpointBuffer.length >= 5 || i + 1 >= needStage3Tracks.length) {
+            const toSave = checkpointBuffer.splice(0, checkpointBuffer.length);
+            await saveTracksCheckpoint(db, toSave);
+            postProgress({
+              stage: 'musicbrainz',
+              processed: processedCount,
+              total,
+              message: `階段 3/3：MusicBrainz 標籤寫入進度（${processedCount}/${total}）`,
+              updatedTracks: toSave,
+            });
+          }
+
+          if (i + 1 < needStage3Tracks.length && !paused) {
+            const elapsed = Date.now() - startTs;
+            if (elapsed < 1100) {
+              await sleep(1100 - elapsed);
+            }
+          }
         }
+      } else {
+        for (let i = 0; i < needStage3Tracks.length; i += 3) {
+          if (paused) break;
+          const slice = needStage3Tracks.slice(i, i + 3);
+          const startTs = Date.now();
 
-        // Strict rate-limit: max 3 requests per 300ms interval when calling Last.fm
-        if (lastFmApiKey && i + 3 < needLastFmTracks.length) {
-          const elapsed = Date.now() - startTs;
-          if (elapsed < 300) {
-            await sleep(300 - elapsed);
+          const tagLists = useLastFm
+            ? await Promise.all(slice.map((t) => fetchLastFmTags(t.artists?.[0] || '', t.name)))
+            : slice.map(() => []);
+
+          slice.forEach((track, idx) => {
+            const newTags = tagLists[idx] || [];
+            if (newTags.length > 0) {
+              track.rawGenres = Array.from(new Set([...(track.rawGenres || []), ...newTags]));
+            }
+            track.moodCategory = classifyMood(track.audio, track.name, track.albumName);
+            track.normalizedCulture = classifyCulture(
+              track.rawGenres,
+              track.artists,
+              track.name,
+              track.albumName,
+              track.audio
+            );
+            track.enrichStatus = 2;
+            track.updatedAt = Date.now();
+            checkpointBuffer.push(track);
+            processedCount++;
+          });
+
+          if (checkpointBuffer.length >= 12 || i + 3 >= needStage3Tracks.length) {
+            const toSave = checkpointBuffer.splice(0, checkpointBuffer.length);
+            await saveTracksCheckpoint(db, toSave);
+            postProgress({
+              stage: 'lastfm',
+              processed: processedCount,
+              total,
+              message: `階段 3/3：社群標籤與分類進度（${processedCount}/${total}）`,
+              updatedTracks: toSave,
+            });
+          }
+
+          // Strict rate-limit: max 3 requests per 300ms interval when calling Last.fm
+          if (useLastFm && i + 3 < needStage3Tracks.length) {
+            const elapsed = Date.now() - startTs;
+            if (elapsed < 300) {
+              await sleep(300 - elapsed);
+            }
           }
         }
       }
@@ -572,6 +705,7 @@ self.onmessage = (event) => {
   if (msg.type === 'START') {
     spotifyAccessToken = msg.accessToken || '';
     lastFmApiKey = msg.lastFmApiKey || '';
+    tagProvider = msg.tagProvider || (lastFmApiKey ? 'lastfm' : 'musicbrainz');
     paused = false;
     runEnrichmentPipeline();
   } else if (msg.type === 'PAUSE') {

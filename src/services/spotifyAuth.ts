@@ -1,8 +1,9 @@
-import type { SpotifyAuthTokens } from '../types/music';
+import type { SpotifyAuthTokens, TagEnrichProvider } from '../types/music';
 
 const STORAGE_KEYS = {
   CLIENT_ID: 'crateflow_spotify_client_id',
   LASTFM_KEY: 'crateflow_lastfm_api_key',
+  TAG_PROVIDER: 'crateflow_tag_provider',
   TOKENS: 'crateflow_spotify_tokens',
   CODE_VERIFIER: 'crateflow_pkce_code_verifier',
   OAUTH_STATE: 'crateflow_pkce_oauth_state',
@@ -49,6 +50,18 @@ export function setLastFmApiKey(apiKey: string): void {
   } else {
     localStorage.removeItem(STORAGE_KEYS.LASTFM_KEY);
   }
+}
+
+export function getTagEnrichProvider(): TagEnrichProvider {
+  const stored = localStorage.getItem(STORAGE_KEYS.TAG_PROVIDER);
+  if (stored === 'musicbrainz' || stored === 'lastfm' || stored === 'none') {
+    return stored;
+  }
+  return getLastFmApiKey() ? 'lastfm' : 'musicbrainz';
+}
+
+export function setTagEnrichProvider(provider: TagEnrichProvider): void {
+  localStorage.setItem(STORAGE_KEYS.TAG_PROVIDER, provider);
 }
 
 /**

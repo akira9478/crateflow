@@ -382,6 +382,19 @@ export async function resumeSpotifyPlayback(deviceId?: string | null): Promise<v
   await spotifyFetch(`/me/player/play${qs}`, { method: 'PUT' });
 }
 
+export async function seekSpotifyPlayback(
+  positionMs: number,
+  deviceId?: string | null
+): Promise<void> {
+  const params = new URLSearchParams({
+    position_ms: String(Math.max(0, Math.round(positionMs))),
+  });
+  if (deviceId) {
+    params.set('device_id', deviceId);
+  }
+  await spotifyFetch(`/me/player/seek?${params.toString()}`, { method: 'PUT' });
+}
+
 export async function getCurrentPlaybackState(): Promise<{
   is_playing: boolean;
   progress_ms: number | null;

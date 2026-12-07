@@ -106,10 +106,12 @@ export interface FacetItem<T extends string = string> {
   selected: boolean;
 }
 
+export type TagEnrichProvider = 'musicbrainz' | 'lastfm' | 'none';
+
 export interface EnrichProgress {
   running: boolean;
   paused: boolean;
-  stage: 'idle' | 'spotify_artists' | 'reccobeats' | 'lastfm' | 'done' | 'error';
+  stage: 'idle' | 'spotify_artists' | 'reccobeats' | 'lastfm' | 'musicbrainz' | 'done' | 'error';
   processed: number;
   total: number;
   message: string;

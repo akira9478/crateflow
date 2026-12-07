@@ -5,6 +5,7 @@ import {
   pauseSpotifyPlayback,
   playTrackUriOnSpotify,
   resumeSpotifyPlayback,
+  seekSpotifyPlayback,
 } from '../services/spotifyApi';
 import { getValidAccessToken } from '../services/spotifyAuth';
 import type { SpotifyDevice } from '../types/music';
@@ -19,14 +20,19 @@ interface SpotifyWebPlaybackState {
       id: string;
       uri: string;
       name: string;
+      linked_from?: {
+        id?: string;
+        uri?: string;
+      };
     };
-    previous_tracks?: { id: string }[];
+    previous_tracks?: { id: string; uri?: string }[];
   };
 }
 
 interface SpotifyPlayerInstance {
   connect: () => Promise<boolean>;
   disconnect: () => void;
+  activateElement?: () => Promise<void>;
   addListener: (event: string, cb: (payload: unknown) => void) => void;
   togglePlay: () => Promise<void>;
   seek: (positionMs: number) => Promise<void>;
@@ -88,7 +94,8 @@ export function useSpotifyPlayer({
     position: number;
     duration: number;
     trackId: string | null;
-  }>({ paused: true, position: 0, duration: 0, trackId: null });
+    timestamp: number;
+  }>({ paused: true, position: 0, duration: 0, trackId: null, timestamp: 0 });
 
   const lastEndedGuardRef = useRef<string>('');
   const activeTrackIdRef = useRef(activeTrackId);
@@ -99,14 +106,14 @@ export function useSpotifyPlayer({
     try {
       const list = await getSpotifyDevices();
       setDevices(list);
-      if (isIos && !selectedDeviceId && list.length > 0) {
+      if (!selectedDeviceId && list.length > 0 && (isIos || !sdkReady)) {
         const activeDev = list.find((d) => d.is_active) || list[0];
         setSelectedDeviceId(activeDev.id);
       }
     } catch {
       // ignore transient device lookup error
     }
-  }, [isAuthenticated, isIos, selectedDeviceId]);
+  }, [isAuthenticated, isIos, sdkReady, selectedDeviceId]);
 
   // Initialize Spotify Web Playback SDK (only when logged in & non-iOS)
   useEffect(() => {
@@ -168,25 +175,39 @@ export function useSpotifyPlayer({
       player.addListener('player_state_changed', (rawState) => {
         if (cancelled || !rawState) return;
         const state = rawState as SpotifyWebPlaybackState;
-        const currentTrackId = state.track_window?.current_track?.id ?? null;
+        const now = Date.now();
+        const currentTrack = state.track_window?.current_track;
+        const currentTrackId = currentTrack?.linked_from?.id ?? currentTrack?.id ?? null;
+        const rawCurrentId = currentTrack?.id ?? null;
         const prev = prevStateRef.current;
 
         setIsPlaying(!state.paused);
         setPositionMs(state.position ?? 0);
         setDurationMs(state.duration ?? 0);
 
-        // Accurate end-of-track detection:
-        // Previous frame was playing near the end, and now paused at position 0 for same track.
-        const wasPlaying = !prev.paused && prev.position > 0;
-        const nearEnd = prev.duration > 0 && prev.duration - prev.position < 5000;
+        // Reliable end-of-track detection:
+        // Spotify SDK does not emit periodic position updates during playback, so prev.position
+        // can still be 0 from track start. Estimate elapsed playback time using prev.timestamp.
+        const wasPlaying = !prev.paused;
+        const elapsedSinceLastEvent = prev.timestamp > 0 ? Math.max(0, now - prev.timestamp) : 0;
+        const estimatedPos = prev.position + elapsedSinceLastEvent;
+        const effectiveDuration = prev.duration || state.duration || 0;
+        const reachedNearEnd =
+          effectiveDuration > 0 && estimatedPos >= Math.max(1500, effectiveDuration - 6000);
         const stoppedAtStart = state.paused && state.position === 0 && !state.loading;
-        const sameTrackEnded =
-          currentTrackId &&
-          prev.trackId === currentTrackId &&
-          currentTrackId === activeTrackIdRef.current;
+        const movedToPrevious = Boolean(
+          prev.trackId &&
+            state.track_window?.previous_tracks?.some((t) => t.id === prev.trackId)
+        );
+        const matchesActiveTrack = Boolean(
+          activeTrackIdRef.current &&
+            (currentTrackId === activeTrackIdRef.current ||
+              rawCurrentId === activeTrackIdRef.current ||
+              prev.trackId === activeTrackIdRef.current)
+        );
 
-        if (wasPlaying && stoppedAtStart && (nearEnd || sameTrackEnded)) {
-          const guardKey = `${currentTrackId}:${Math.floor(Date.now() / 3000)}`;
+        if (wasPlaying && stoppedAtStart && (reachedNearEnd || movedToPrevious) && matchesActiveTrack) {
+          const guardKey = `${activeTrackIdRef.current}:${Math.floor(now / 3000)}`;
           if (lastEndedGuardRef.current !== guardKey) {
             lastEndedGuardRef.current = guardKey;
             onTrackEndedRef.current();
@@ -198,6 +219,7 @@ export function useSpotifyPlayer({
           position: state.position ?? 0,
           duration: state.duration ?? 0,
           trackId: currentTrackId,
+          timestamp: now,
         };
       });
 
@@ -229,7 +251,10 @@ export function useSpotifyPlayer({
     };
   }, [isAuthenticated, isIos, forceEmbedFallback]);
 
-  // Smooth local progress ticker while SDK is playing
+  const targetDeviceId = selectedDeviceId || sdkDeviceId;
+  const isUsingSdkDevice = Boolean(!isIos && sdkReady && sdkDeviceId && targetDeviceId === sdkDeviceId);
+
+  // Smooth local progress ticker while playing
   useEffect(() => {
     if (!isPlaying || durationMs <= 0) return;
     const timer = window.setInterval(() => {
@@ -238,9 +263,16 @@ export function useSpotifyPlayer({
     return () => window.clearInterval(timer);
   }, [isPlaying, durationMs]);
 
-  // iOS Connect polling fallback for auto-advancing queue on external Spotify App
+  // Spotify Connect polling fallback: runs whenever playing via iOS or an external Spotify device
+  // (or before the browser SDK has finished connecting), keeping progress & auto-advance working.
   useEffect(() => {
-    if (!isAuthenticated || !isIos || !isPlaying || forceEmbedFallback) return;
+    if (!isAuthenticated || forceEmbedFallback || isUsingSdkDevice) return;
+    if (!isPlaying) return;
+
+    let lastWasPlaying = true;
+    let lastProgress = 0;
+    let lastDuration = 0;
+
     const interval = window.setInterval(async () => {
       const state = await getCurrentPlaybackState();
       if (!state) return;
@@ -251,36 +283,50 @@ export function useSpotifyPlayer({
       setDurationMs(dur);
       setIsPlaying(state.is_playing);
 
-      if (
+      const nearEndBeforeStop =
+        lastWasPlaying && lastDuration > 0 && lastProgress >= Math.max(1500, lastDuration - 6000);
+      const endedOnExternalDevice =
         activeTrackIdRef.current &&
         curId === activeTrackIdRef.current &&
         !state.is_playing &&
         prog === 0 &&
-        dur > 0
-      ) {
-        const guardKey = `ios:${curId}:${Math.floor(Date.now() / 4000)}`;
+        dur > 0 &&
+        (nearEndBeforeStop || lastProgress > 0);
+
+      if (endedOnExternalDevice) {
+        const guardKey = `connect:${curId}:${Math.floor(Date.now() / 4000)}`;
         if (lastEndedGuardRef.current !== guardKey) {
           lastEndedGuardRef.current = guardKey;
           onTrackEndedRef.current();
         }
       }
-    }, 3000);
-    return () => window.clearInterval(interval);
-  }, [isAuthenticated, isIos, isPlaying, forceEmbedFallback]);
 
-  const targetDeviceId = selectedDeviceId || sdkDeviceId;
+      lastWasPlaying = state.is_playing;
+      lastProgress = prog;
+      lastDuration = dur;
+    }, 2500);
+
+    return () => window.clearInterval(interval);
+  }, [isAuthenticated, forceEmbedFallback, isUsingSdkDevice, isPlaying]);
 
   const playUri = useCallback(
     async (uri: string) => {
       if (!isAuthenticated || forceEmbedFallback) return false;
       try {
         setPlayerError(null);
+        if (playerRef.current?.activateElement) {
+          playerRef.current.activateElement().catch(() => {});
+        }
         await playTrackUriOnSpotify(uri, targetDeviceId);
+        setPositionMs(0);
         setIsPlaying(true);
         return true;
       } catch (err) {
-        const msg = err instanceof Error ? err.message : '播放失敗';
-        setPlayerError(msg);
+        const rawMsg = err instanceof Error ? err.message : '播放失敗';
+        const friendlyMsg = /no active device/i.test(rawMsg)
+          ? '找不到作用中的 Spotify 播放裝置，請等待本瀏覽器播放器連線完成，或開啟任一裝置的 Spotify App 後按重新整理。'
+          : rawMsg;
+        setPlayerError(friendlyMsg);
         return false;
       }
     },
@@ -290,7 +336,11 @@ export function useSpotifyPlayer({
   const togglePlay = useCallback(async () => {
     if (!isAuthenticated || forceEmbedFallback) return;
     try {
-      if (!isIos && playerRef.current && targetDeviceId === sdkDeviceId) {
+      setPlayerError(null);
+      if (playerRef.current?.activateElement) {
+        playerRef.current.activateElement().catch(() => {});
+      }
+      if (isUsingSdkDevice && playerRef.current) {
         if (!isPlaying && positionMs === 0 && activeTrackUri) {
           await playTrackUriOnSpotify(activeTrackUri, sdkDeviceId);
           setIsPlaying(true);
@@ -310,12 +360,17 @@ export function useSpotifyPlayer({
         }
       }
     } catch (err) {
-      setPlayerError(err instanceof Error ? err.message : '無法切換播放狀態');
+      const rawMsg = err instanceof Error ? err.message : '無法切換播放狀態';
+      setPlayerError(
+        /no active device/i.test(rawMsg)
+          ? '找不到作用中的 Spotify 播放裝置，請先確認下方裝置選單已連線。'
+          : rawMsg
+      );
     }
   }, [
     isAuthenticated,
     forceEmbedFallback,
-    isIos,
+    isUsingSdkDevice,
     targetDeviceId,
     sdkDeviceId,
     isPlaying,
@@ -325,16 +380,31 @@ export function useSpotifyPlayer({
 
   const seekTo = useCallback(
     async (ms: number) => {
-      setPositionMs(ms);
-      if (playerRef.current && targetDeviceId === sdkDeviceId) {
+      const clamped = Math.max(0, Math.round(ms));
+      setPositionMs(clamped);
+      if (!isAuthenticated || forceEmbedFallback) return;
+
+      try {
+        if (isUsingSdkDevice && playerRef.current) {
+          await playerRef.current.seek(clamped);
+        } else {
+          await seekSpotifyPlayback(clamped, targetDeviceId);
+        }
+        prevStateRef.current = {
+          ...prevStateRef.current,
+          position: clamped,
+          timestamp: Date.now(),
+        };
+      } catch {
+        // Fallback to Web API seek if SDK seek rejects (e.g., player not yet transferred)
         try {
-          await playerRef.current.seek(ms);
+          await seekSpotifyPlayback(clamped, targetDeviceId);
         } catch {
-          // ignore seek errors
+          setPlayerError('目前無法拖曳進度條，請先確認歌曲已開始播放且播放裝置已連線。');
         }
       }
     },
-    [targetDeviceId, sdkDeviceId]
+    [isAuthenticated, forceEmbedFallback, isUsingSdkDevice, targetDeviceId]
   );
 
   const mode: 'embed' | 'sdk' | 'ios_connect' =
@@ -348,6 +418,7 @@ export function useSpotifyPlayer({
     mode,
     isIos,
     sdkReady,
+    sdkDeviceId,
     devices,
     targetDeviceId,
     setSelectedDeviceId,

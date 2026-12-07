@@ -22,6 +22,7 @@ interface QueuePlayerPanelProps {
   isAuthenticated: boolean;
   playerMode: 'embed' | 'sdk' | 'ios_connect';
   sdkReady: boolean;
+  sdkDeviceId: string | null;
   isPlaying: boolean;
   positionMs: number;
   durationMs: number;
@@ -58,6 +59,7 @@ export function QueuePlayerPanel({
   isAuthenticated,
   playerMode,
   sdkReady,
+  sdkDeviceId,
   isPlaying,
   positionMs,
   durationMs,
@@ -81,9 +83,19 @@ export function QueuePlayerPanel({
 }: QueuePlayerPanelProps) {
   const [dragIndex, setDragIndex] = useState<number | null>(null);
   const [dragOverIndex, setDragOverIndex] = useState<number | null>(null);
+  const [seekingMs, setSeekingMs] = useState<number | null>(null);
 
   const activeTrackId = queue.trackIds[queue.currentIndex] ?? null;
   const activeTrack = activeTrackId ? trackMap.get(activeTrackId) ?? null : null;
+  const effectiveDurationMs = Math.max(1, durationMs || activeTrack?.durationMs || 1);
+  const displayedPositionMs =
+    seekingMs !== null ? seekingMs : Math.min(positionMs, effectiveDurationMs);
+
+  const commitSeek = (ms: number) => {
+    if (seekingMs === null) return;
+    setSeekingMs(null);
+    onSeek(ms);
+  };
 
   const handleDragStart = (e: React.DragEvent, index: number) => {
     setDragIndex(index);
@@ -217,19 +229,21 @@ export function QueuePlayerPanel({
               </div>
             </div>
 
-            {/* Seekable Progress Bar */}
+            {/* Seekable Progress Bar (buffered drag to avoid ticker/event jitter) */}
             <div className="space-y-1">
               <input
                 type="range"
                 aria-label="播放進度"
                 min={0}
-                max={Math.max(1, durationMs || activeTrack.durationMs || 1)}
-                value={Math.min(positionMs, durationMs || activeTrack.durationMs || 1)}
-                onChange={(e) => onSeek(Number(e.target.value))}
-                className="w-full accent-emerald-600 h-1 cursor-pointer"
+                max={effectiveDurationMs}
+                value={displayedPositionMs}
+                onChange={(e) => setSeekingMs(Number(e.target.value))}
+                onPointerUp={(e) => commitSeek(Number(e.currentTarget.value))}
+                onKeyUp={(e) => commitSeek(Number(e.currentTarget.value))}
+                className="w-full accent-emerald-600 h-1.5 cursor-pointer"
               />
               <div className="flex items-center justify-between text-[11px] font-mono-nums text-slate-500 dark:text-slate-400">
-                <span>{formatMs(positionMs)}</span>
+                <span>{formatMs(displayedPositionMs)}</span>
                 <span>{formatMs(durationMs || activeTrack.durationMs || 0)}</span>
               </div>
             </div>
@@ -289,16 +303,22 @@ export function QueuePlayerPanel({
                 onChange={(e) => onSelectDevice(e.target.value)}
                 className="flex-1 h-7 px-2 text-xs rounded border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#13171D] text-slate-700 dark:text-slate-200 truncate"
               >
-                {playerMode === 'sdk' && sdkReady && (
-                  <option value={targetDeviceId || ''}>CrateFlow Web Player (本瀏覽器)</option>
+                {playerMode === 'sdk' && sdkReady && sdkDeviceId && (
+                  <option value={sdkDeviceId}>CrateFlow Web Player (本瀏覽器)</option>
                 )}
-                {devices.map((d) => (
-                  <option key={d.id} value={d.id}>
-                    {d.name} ({d.type})
+                {devices
+                  .filter((d) => d.id !== sdkDeviceId)
+                  .map((d) => (
+                    <option key={d.id} value={d.id}>
+                      {d.name} ({d.type})
+                    </option>
+                  ))}
+                {!sdkReady && devices.length === 0 && (
+                  <option value="">
+                    {playerMode === 'ios_connect'
+                      ? '請先開啟手機 Spotify App 後點重新整理'
+                      : '正在連線播放器，或開啟 Spotify App 後點重新整理'}
                   </option>
-                ))}
-                {devices.length === 0 && playerMode === 'ios_connect' && (
-                  <option value="">請先開啟手機 Spotify App 後點重新整理</option>
                 )}
               </select>
               <button

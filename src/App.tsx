@@ -49,6 +49,7 @@ import {
   exchangeCodeForTokens,
   getLastFmApiKey,
   getStoredTokens,
+  getTagEnrichProvider,
   getValidAccessToken,
   handleOAuthCallbackIfPresent,
   PKCE_CALLBACK_MSG_TYPE,
@@ -615,6 +616,7 @@ export default function App() {
       type: 'START',
       accessToken: token,
       lastFmApiKey: getLastFmApiKey(),
+      tagProvider: getTagEnrichProvider(),
     });
   };
 
@@ -1056,6 +1058,7 @@ export default function App() {
             isAuthenticated={isAuthenticated}
             playerMode={player.mode}
             sdkReady={player.sdkReady}
+            sdkDeviceId={player.sdkDeviceId}
             isPlaying={player.isPlaying}
             positionMs={player.positionMs}
             durationMs={player.durationMs}
@@ -1093,7 +1096,7 @@ export default function App() {
           }
         }}
         onLogout={handleLogout}
-        onSavedKeys={() => showToast('已儲存 Client ID / Last.fm Key 設定', 'success')}
+        onSavedKeys={() => showToast('已儲存 Spotify 與曲風標籤來源設定', 'success')}
       />
 
       <ImportPlaylistModal
