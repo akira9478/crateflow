@@ -1,36 +1,40 @@
 # CrateFlow Architecture & Domain Reference
 
-## Product Scope
+## 1. IndexedDB Schema (`src/db/indexedDb.ts`)
 
-CrateFlow is designed for **Crate Digging** and uninterrupted queue playback over a user's Spotify library:
+Database: `crateflow_spotify_db` (Version `1`)
 
-1. **Dynamic Library Analysis**:
-   - Syncs user saved tracks, playlists, artist genres, release years, popularity, and track metadata via Spotify Web API.
-   - Stores normalized track/artist/tag records locally (`IndexedDB` recommended for large libraries; `localStorage` for lightweight settings, OAuth PKCE verifier/tokens, and UI state).
-2. **Multi-Condition Intersection Filtering**:
-   - Combines multiple filter facets with **AND (intersection)** semantics across facets (and configurable AND/OR within tag/genre groups), such as:
-     - Genres / Last.fm community tags
-     - Release decade / year range
-     - Duration / tempo / energy or popularity ranges
-     - Source playlists / Liked Songs inclusion or exclusion
-     - Keyword search across track, artist, and album names
-3. **Custom Queue Continuous Player**:
-   - Builds a decoupled local queue from filtered results (shuffle, reorder, pin next, deduplicate).
-   - Drives playback via Spotify Web Playback SDK (for Spotify Premium browsers) and/or Spotify Connect Web API (`PUT /v1/me/player/play`) with preview/URI fallback.
+| Object Store | `keyPath` | Indexes / Purpose |
+| :--- | :--- | :--- |
+| `tracks_master` | `id` | Indexes: `enrichStatus`, `normalizedCulture`, `moodCategory`. Stores deduplicated `TrackMaster` records (`audio`, `rawGenres`, `customTags`, `enrichStatus`: `0 \| 1 \| 2`). |
+| `sources_index` | `sourceId` | Stores `liked_songs`, imported Spotify playlists (`playlistId`), and seeded demo sources (`demo_pool`, `demo_workout_mix`) with `trackIds[]` and `addedDates`. |
+| `saved_views` | `viewId` | Stores user-saved `FilterRules` presets (`快捷組合`), seeded with 4 default presets on empty DB. |
+| `custom_queues` | `queueId` | Stores active playback queue (`active_queue`: `trackIds[]`, `currentIndex`). |
 
-## Integration Specifications
+On first load when empty, `initializeLocalFirstStore()` seeds 20 cross-cultural tracks from `src/data/demo-tracks.json`, 2 demo sources, 4 presets, and a 5-track initial queue.
 
-### Spotify OAuth 2.0 PKCE Flow
-- **Grant Type**: Authorization Code with PKCE (`S256` code challenge).
-- **Client ID Resolution Priority**:
-  1. User-configured override in `localStorage` (editable via Settings modal/drawer).
-  2. `import.meta.env.VITE_SPOTIFY_CLIENT_ID`.
-- **Scopes** (request only what features need):
-  - Library & Playlists: `user-library-read`, `playlist-read-private`, `playlist-read-collaborative`
-  - Playback Control & Web Playback SDK: `streaming`, `user-read-email`, `user-read-private`, `user-read-playback-state`, `user-modify-playback-state`
-- **Token Refresh**: Persist `refresh_token` and `expires_at` locally and refresh proactively before expiry to avoid interrupting active queue transitions.
+## 2. Three-Stage Background Enrichment Worker (`src/workers/enrich.worker.js`)
 
-### Last.fm Tag Enrichment (Optional)
-- Endpoint: `https://ws.audioscrobbler.com/2.0/?method=track.getTopTags&format=json` (or `artist.getTopTags` fallback).
-- Resolution: Read key from user settings override or `import.meta.env.VITE_LASTFM_API_KEY`.
-- Rate Limiting & Caching: Cache fetched tags per track/artist in local storage/IndexedDB so repeat filter sessions incur zero redundant API requests.
+Instantiated in `src/App.tsx` via `new Worker(new URL('./workers/enrich.worker.js', import.meta.url), { type: 'module' })`. Writes checkpoints directly to IndexedDB `tracks_master` every 12–15 tracks and supports `START`, `PAUSE`, and `UPDATE_TOKEN` messages:
+
+1. **Stage 1 (`spotify_artists`)**: Batches unique `artistIds` (50/request) against `GET https://api.spotify.com/v1/artists` (handles `429 Retry-After`) to populate `rawGenres`.
+2. **Stage 2 (`reccobeats`)**: Batches `track.id`s (30/request, concurrency 3) against keyless `GET https://api.reccobeats.com/v1/audio-features` to populate `energy`, `tempo`, `valence`, `instrumentalness`, `acousticness`, `danceability`. Advances `enrichStatus` to `1` (if Last.fm needed) or `2`.
+3. **Stage 3 (`lastfm`)**: When `lastFmApiKey` is set and `rawGenres` is still empty, queries `https://ws.audioscrobbler.com/2.0/?method=track.getTopTags` (concurrency 3, min 300ms interval), filters noisy tags, runs `classifyMood` + `classifyCulture` (`5` cultures: `日系 | 華語 | 韓系 | 歐美 | 純器樂`; `4` moods: `高燃 / 運動 | 輕快 / 律動 | 專注 / 純音樂 | 深夜 / 舒緩`), and sets `enrichStatus = 2`.
+
+## 3. Faceted Intersection Filter Engine (`src/utils/filterEngine.ts`)
+
+- Builds deduplicated `poolEntries` from selected `rules.sourceIds` (optionally excluding `liked_songs` when `excludeLiked` is enabled for crate-digging).
+- Applies base filters (`bpmRange` 50–210, `dateRange`, `searchQuery` matching name/album/artists/customTags/rawGenres).
+- Computes cross-dimension facet counts (`cultureFacets`, `moodFacets`, `artistFacets`) **excluding each facet's own dimension** so multi-select within a dimension acts as **OR** while cross-dimension filters act as **AND**.
+- `FilterMixTab.tsx` renders filtered tracks in a custom 60px fixed-row virtual scroll container (`ROW_HEIGHT = 60`, `OVERSCAN = 6`).
+
+## 4. Tri-Mode Player & Spotify OAuth PKCE
+
+- **Auth (`src/services/spotifyAuth.ts`)**:
+  - Scopes: `user-library-read playlist-read-private user-top-read streaming user-read-playback-state user-modify-playback-state`.
+  - `getRedirectUri()` computes `${window.location.origin}${window.location.pathname}` dynamically.
+  - Supports popup login (`window.opener.postMessage`) with automatic fallback to full-page redirect, plus mutex-guarded proactive token refresh (`60s` margin).
+- **Playback (`src/hooks/useSpotifyPlayer.ts` & `src/components/QueuePlayerPanel.tsx`)**:
+  - `embed`: Unauthenticated / Spotify Free / manual fallback using `https://open.spotify.com/embed/track/{id}`.
+  - `sdk`: Desktop/Android Spotify Premium via `https://sdk.scdn.co/spotify-player.js`, detecting track completion (`wasPlaying && stoppedAtStart && (nearEnd || sameTrackEnded)`) to auto-advance `active_queue`.
+  - `ios_connect`: iOS devices (`detectIsIosDevice()`) where Web Playback SDK is unsupported by WebKit EME; polls `GET /v1/me/player` every 3s to remote-control and auto-advance playback on the external iOS Spotify App.

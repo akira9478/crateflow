@@ -56,7 +56,8 @@ export function setLastFmApiKey(apiKey: string): void {
  */
 export function getRedirectUri(): string {
   const { origin, pathname } = window.location;
-  return `${origin}${pathname}`;
+  const normalizedPath = pathname.replace(/\/index\.html$/, '/');
+  return `${origin}${normalizedPath}`;
 }
 
 export function getStoredTokens(): SpotifyAuthTokens | null {
