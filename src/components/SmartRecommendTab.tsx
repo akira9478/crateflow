@@ -9,13 +9,18 @@ import {
   ListPlus,
   Loader2,
   Play,
+  RefreshCw,
   Sparkles,
   Wand2,
 } from 'lucide-react';
 import {
+  DEFAULT_GEMINI_MODELS,
   discoverNewTracksWithAI,
   generateLibraryPlaylistWithAI,
   getDailyGeminiUsage,
+  getSelectedGeminiModel,
+  listAvailableGeminiModels,
+  setSelectedGeminiModel,
   type AiUsageMeta,
   type DailyGeminiUsage,
 } from '../services/geminiApi';
@@ -92,6 +97,9 @@ export function SmartRecommendTab({
   // AI Configuration & Input State
   const [geminiKey, setGeminiKey] = useState(() => getGeminiApiKey());
   const [showKeyBox, setShowKeyBox] = useState(() => !getGeminiApiKey());
+  const [selectedModel, setSelectedModel] = useState(() => getSelectedGeminiModel());
+  const [availableModels, setAvailableModels] = useState<string[]>(DEFAULT_GEMINI_MODELS);
+  const [loadingModels, setLoadingModels] = useState(false);
   const [aiMode, setAiMode] = useState<'library' | 'discover'>('library');
   const [prompt, setPrompt] = useState('');
   const [targetCount, setTargetCount] = useState<number>(15);
@@ -277,6 +285,25 @@ export function SmartRecommendTab({
     }
   };
 
+  const handleLoadModels = async () => {
+    const key = geminiKey.trim();
+    if (!key) {
+      setShowKeyBox(true);
+      setAiError('請先填入 Gemini API Key 再載入可用模型清單');
+      return;
+    }
+    setLoadingModels(true);
+    setAiError(null);
+    try {
+      const list = await listAvailableGeminiModels(key);
+      setAvailableModels(list);
+    } catch (err) {
+      setAiError(err instanceof Error ? err.message : '無法載入模型清單');
+    } finally {
+      setLoadingModels(false);
+    }
+  };
+
   const handleRunAiRecommend = async (e: React.FormEvent) => {
     e.preventDefault();
     const key = geminiKey.trim();
@@ -294,6 +321,7 @@ export function SmartRecommendTab({
         setAiStatusText('AI 正在分析你的曲庫與指定標籤...');
         const res = await generateLibraryPlaylistWithAI({
           apiKey: key,
+          model: selectedModel,
           prompt,
           selectedCultures,
           selectedMoods,
@@ -327,6 +355,7 @@ export function SmartRecommendTab({
         setAiStatusText('AI 正在依據你的本地標籤探索新歌...');
         const res = await discoverNewTracksWithAI({
           apiKey: key,
+          model: selectedModel,
           prompt,
           selectedCultures,
           selectedMoods,
@@ -637,18 +666,50 @@ export function SmartRecommendTab({
                 </button>
               </div>
 
-              <label className="inline-flex items-center gap-1.5 text-slate-600 dark:text-slate-300">
-                <span>推薦首數</span>
-                <select
-                  value={targetCount}
-                  onChange={(e) => setTargetCount(Number(e.target.value))}
-                  className="h-7 px-2 rounded border border-slate-200 dark:border-slate-800 bg-[#F6F7F9] dark:bg-[#0B0E11] font-mono-nums"
-                >
-                  <option value={10}>10 首</option>
-                  <option value={15}>15 首</option>
-                  <option value={20}>20 首</option>
-                </select>
-              </label>
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="inline-flex items-center gap-1 text-slate-600 dark:text-slate-300">
+                  <span>模型</span>
+                  <select
+                    aria-label="選擇 Gemini 模型"
+                    value={selectedModel}
+                    onChange={(e) => {
+                      setSelectedModel(e.target.value);
+                      setSelectedGeminiModel(e.target.value);
+                    }}
+                    className="h-7 px-2 rounded border border-slate-200 dark:border-slate-800 bg-[#F6F7F9] dark:bg-[#0B0E11] font-mono-nums text-[11px] max-w-[170px]"
+                  >
+                    <option value="auto">自動（遇繁忙自動備援）</option>
+                    {availableModels.map((m) => (
+                      <option key={m} value={m}>
+                        {m}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    disabled={loadingModels}
+                    onClick={handleLoadModels}
+                    title="向 Google API 讀取你這把 Key 可用的最新模型清單"
+                    aria-label="重新載入可用模型"
+                    className="h-7 px-1.5 rounded border border-slate-200 dark:border-slate-800 text-slate-500 hover:text-emerald-600 dark:hover:text-emerald-400 cursor-pointer disabled:opacity-50"
+                  >
+                    <RefreshCw className={`w-3 h-3 ${loadingModels ? 'animate-spin' : ''}`} />
+                  </button>
+                </div>
+
+                <label className="inline-flex items-center gap-1.5 text-slate-600 dark:text-slate-300">
+                  <span>首數</span>
+                  <select
+                    value={targetCount}
+                    onChange={(e) => setTargetCount(Number(e.target.value))}
+                    className="h-7 px-2 rounded border border-slate-200 dark:border-slate-800 bg-[#F6F7F9] dark:bg-[#0B0E11] font-mono-nums"
+                  >
+                    <option value={10}>10 首</option>
+                    <option value={15}>15 首</option>
+                    <option value={20}>20 首</option>
+                  </select>
+                </label>
+              </div>
             </div>
 
             {/* Step 1: Pick Local Tags to Combine */}

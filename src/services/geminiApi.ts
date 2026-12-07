@@ -1,11 +1,48 @@
 import type { CultureCategory, MoodCategory, TrackMaster } from '../types/music';
 
 const GEMINI_API_BASE = 'https://generativelanguage.googleapis.com/v1beta/models';
-const GEMINI_MODEL_FALLBACKS = [
+const MODEL_STORAGE_KEY = 'crateflow_gemini_model';
+
+export const DEFAULT_GEMINI_MODELS = [
   'gemini-3.5-flash-lite',
   'gemini-3.5-flash',
   'gemini-2.5-flash-lite',
 ];
+
+export function getSelectedGeminiModel(): string {
+  return localStorage.getItem(MODEL_STORAGE_KEY)?.trim() || 'auto';
+}
+
+export function setSelectedGeminiModel(model: string): void {
+  localStorage.setItem(MODEL_STORAGE_KEY, model.trim() || 'auto');
+}
+
+/**
+ * Fetches available Gemini models supporting generateContent for the user's API key.
+ */
+export async function listAvailableGeminiModels(apiKey: string): Promise<string[]> {
+  const key = apiKey.trim();
+  if (!key) return DEFAULT_GEMINI_MODELS;
+
+  const res = await fetch(`${GEMINI_API_BASE}?key=${encodeURIComponent(key)}`, {
+    headers: { Accept: 'application/json' },
+  });
+  if (!res.ok) {
+    throw new Error(`無法取得模型清單 (${res.status})`);
+  }
+  const data = await res.json();
+  const models: string[] = (Array.isArray(data?.models) ? data.models : [])
+    .filter(
+      (m: { name?: string; supportedGenerationMethods?: string[] }) =>
+        typeof m?.name === 'string' &&
+        m.name.includes('gemini') &&
+        Array.isArray(m.supportedGenerationMethods) &&
+        m.supportedGenerationMethods.includes('generateContent')
+    )
+    .map((m: { name: string }) => m.name.replace(/^models\//, ''));
+
+  return models.length > 0 ? Array.from(new Set(models)) : DEFAULT_GEMINI_MODELS;
+}
 
 export interface AiUsageMeta {
   model: string;
@@ -103,12 +140,18 @@ function sleep(ms: number): Promise<void> {
 async function callGeminiJson<T>(
   apiKey: string,
   systemPrompt: string,
-  userPrompt: string
+  userPrompt: string,
+  preferredModel = 'auto'
 ): Promise<{ data: T; usage: AiUsageMeta }> {
   const key = apiKey.trim();
   if (!key) {
     throw new Error('請先填入你的免費 Gemini API Key');
   }
+
+  const modelsToTry =
+    preferredModel && preferredModel !== 'auto'
+      ? [preferredModel, ...DEFAULT_GEMINI_MODELS.filter((m) => m !== preferredModel)]
+      : DEFAULT_GEMINI_MODELS;
 
   const requestBody = JSON.stringify({
     systemInstruction: {
@@ -128,8 +171,8 @@ async function callGeminiJson<T>(
 
   let lastError = 'Gemini API 暫時無法回應，請稍後再試';
 
-  for (let i = 0; i < GEMINI_MODEL_FALLBACKS.length; i++) {
-    const model = GEMINI_MODEL_FALLBACKS[i];
+  for (let i = 0; i < modelsToTry.length; i++) {
+    const model = modelsToTry[i];
     const res = await fetch(
       `${GEMINI_API_BASE}/${model}:generateContent?key=${encodeURIComponent(key)}`,
       {
@@ -164,7 +207,7 @@ async function callGeminiJson<T>(
 
     // On transient high demand (503/429) or unavailable model (404), pause briefly and try next fallback model
     if (res.status === 503 || res.status === 429 || res.status === 404) {
-      if (i + 1 < GEMINI_MODEL_FALLBACKS.length) {
+      if (i + 1 < modelsToTry.length) {
         await sleep(1200);
         continue;
       }
@@ -186,6 +229,7 @@ async function callGeminiJson<T>(
  */
 export async function generateLibraryPlaylistWithAI(params: {
   apiKey: string;
+  model?: string;
   prompt: string;
   selectedCultures: CultureCategory[];
   selectedMoods: MoodCategory[];
@@ -255,7 +299,8 @@ ${compactCatalog}`;
   const { data: result, usage } = await callGeminiJson<Omit<AiLibraryRecommendation, 'usage'>>(
     params.apiKey,
     systemPrompt,
-    userPrompt
+    userPrompt,
+    params.model
   );
 
   const validIds = new Set(scored.map((t) => t.id));
@@ -279,6 +324,7 @@ ${compactCatalog}`;
  */
 export async function discoverNewTracksWithAI(params: {
   apiKey: string;
+  model?: string;
   prompt: string;
   selectedCultures: CultureCategory[];
   selectedMoods: MoodCategory[];
@@ -312,7 +358,8 @@ export async function discoverNewTracksWithAI(params: {
   const { data: result, usage } = await callGeminiJson<Omit<AiDiscoveryRecommendation, 'usage'>>(
     params.apiKey,
     systemPrompt,
-    userPrompt
+    userPrompt,
+    params.model
   );
 
   return {
