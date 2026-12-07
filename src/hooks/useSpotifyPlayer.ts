@@ -118,18 +118,44 @@ export function useSpotifyPlayer({
   }, [activeTrackId]);
 
   const refreshDevices = useCallback(async () => {
-    if (!isAuthenticated) return;
+    if (!isAuthenticated) return [] as SpotifyDevice[];
     try {
       const list = await getSpotifyDevices();
       setDevices(list);
-      if (!selectedDeviceId && list.length > 0 && (isIos || !sdkReady)) {
-        const activeDev = list.find((d) => d.is_active) || list[0];
-        setSelectedDeviceId(activeDev.id);
+      if (list.length > 0 && (isIos || !sdkReady)) {
+        const stillExists = selectedDeviceId && list.some((d) => d.id === selectedDeviceId);
+        if (!stillExists) {
+          const activeDev =
+            list.find((d) => d.is_active) ||
+            list.find((d) => /tablet|smartphone/i.test(d.type)) ||
+            list[0];
+          setSelectedDeviceId(activeDev.id);
+        }
       }
+      return list;
     } catch {
-      // ignore transient device lookup error
+      return [] as SpotifyDevice[];
     }
   }, [isAuthenticated, isIos, sdkReady, selectedDeviceId]);
+
+  // Auto-refresh Spotify Connect devices when returning to the PWA/tab (essential on iPadOS)
+  useEffect(() => {
+    if (!isAuthenticated || forceEmbedFallback) return;
+    if (isIos) {
+      refreshDevices();
+    }
+    const handleResume = () => {
+      if (document.visibilityState === 'visible') {
+        refreshDevices();
+      }
+    };
+    document.addEventListener('visibilitychange', handleResume);
+    window.addEventListener('focus', handleResume);
+    return () => {
+      document.removeEventListener('visibilitychange', handleResume);
+      window.removeEventListener('focus', handleResume);
+    };
+  }, [isAuthenticated, forceEmbedFallback, isIos, refreshDevices]);
 
   // Initialize Spotify Web Playback SDK (only when logged in & non-iOS)
   useEffect(() => {
@@ -355,26 +381,59 @@ export function useSpotifyPlayer({
   const playUris = useCallback(
     async (uris: string[]) => {
       if (!isAuthenticated || forceEmbedFallback || uris.length === 0) return false;
-      try {
-        setPlayerError(null);
-        suppressSyncUntilRef.current = Date.now() + 2500;
-        if (playerRef.current?.activateElement) {
-          playerRef.current.activateElement().catch(() => {});
-        }
-        await playTrackUrisOnSpotify(uris, targetDeviceId);
+      setPlayerError(null);
+      suppressSyncUntilRef.current = Date.now() + 2500;
+      if (playerRef.current?.activateElement) {
+        playerRef.current.activateElement().catch(() => {});
+      }
+
+      const attemptPlay = async (devId?: string | null) => {
+        await playTrackUrisOnSpotify(uris, devId);
         setPositionMs(0);
         setIsPlaying(true);
+      };
+
+      try {
+        await attemptPlay(targetDeviceId);
         return true;
       } catch (err) {
         const rawMsg = err instanceof Error ? err.message : '播放失敗';
-        const friendlyMsg = /no active device/i.test(rawMsg)
-          ? '找不到作用中的 Spotify 播放裝置，請等待本瀏覽器播放器連線完成，或開啟任一裝置的 Spotify App 後按重新整理。'
+        const isDeviceOrGatewayErr =
+          /no active device|device not found|bad gateway|502|404/i.test(rawMsg);
+
+        // Auto-recover on iPadOS/Connect when stale device_id expires or returns 502/404
+        if (isDeviceOrGatewayErr) {
+          try {
+            const freshDevices = await refreshDevices();
+            const bestDev =
+              freshDevices.find((d) => d.is_active) ||
+              freshDevices.find((d) => /tablet|smartphone/i.test(d.type)) ||
+              freshDevices[0];
+
+            await new Promise((r) => setTimeout(r, 400));
+            if (bestDev) {
+              setSelectedDeviceId(bestDev.id);
+              await attemptPlay(bestDev.id);
+              return true;
+            }
+            // Last resort: omit device_id to let Spotify pick any active device
+            await attemptPlay(null);
+            return true;
+          } catch {
+            // Fall through to friendly guidance message
+          }
+        }
+
+        const friendlyMsg = isDeviceOrGatewayErr
+          ? isIos
+            ? 'iPad 背景的 Spotify App 已休眠（裝置斷線）。請點下方「開 Spotify」按一下播放再切回來，或用 iPad 分割畫面保持 Spotify 開啟。'
+            : '找不到作用中的 Spotify 播放裝置，請等待本瀏覽器播放器連線完成，或開啟任一裝置的 Spotify App 後按重新整理。'
           : rawMsg;
         setPlayerError(friendlyMsg);
         return false;
       }
     },
-    [isAuthenticated, forceEmbedFallback, targetDeviceId]
+    [isAuthenticated, forceEmbedFallback, targetDeviceId, refreshDevices, isIos]
   );
 
   const playUri = useCallback((uri: string) => playUris([uri]), [playUris]);
