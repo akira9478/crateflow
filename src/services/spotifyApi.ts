@@ -510,6 +510,37 @@ export async function exportTracksToSpotifyPlaylist(options: {
 }
 
 /**
+ * Searches Spotify for a single track by name & artist (used to resolve AI-discovered tracks).
+ */
+export async function searchSpotifyTrack(
+  trackName: string,
+  artistName: string,
+  existingTrackMap?: Map<string, TrackMaster>
+): Promise<TrackMaster | null> {
+  const cleanTrack = trackName.trim();
+  const cleanArtist = artistName.trim();
+  if (!cleanTrack) return null;
+
+  const q = cleanArtist ? `track:${cleanTrack} artist:${cleanArtist}` : cleanTrack;
+  try {
+    const res = await spotifyFetch<{ tracks?: { items?: RawSpotifyTrack[] } }>(
+      `/search?q=${encodeURIComponent(q)}&type=track&limit=3`
+    );
+    let candidate = (res?.tracks?.items || []).find((t) => t && t.id && !t.is_local);
+    if (!candidate && cleanArtist) {
+      const fallback = await spotifyFetch<{ tracks?: { items?: RawSpotifyTrack[] } }>(
+        `/search?q=${encodeURIComponent(`${cleanTrack} ${cleanArtist}`)}&type=track&limit=3`
+      );
+      candidate = (fallback?.tracks?.items || []).find((t) => t && t.id && !t.is_local);
+    }
+    if (!candidate) return null;
+    return mapRawTrackToMaster(candidate, existingTrackMap?.get(candidate.id));
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Fetches personal top tracks for short_term (4 weeks), medium_term (6 months), or long_term (all time).
  */
 export async function fetchUserTopTracks(

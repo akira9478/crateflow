@@ -3,6 +3,7 @@ import type { SpotifyAuthTokens, TagEnrichProvider } from '../types/music';
 const STORAGE_KEYS = {
   CLIENT_ID: 'crateflow_spotify_client_id',
   LASTFM_KEY: 'crateflow_lastfm_api_key',
+  GEMINI_KEY: 'crateflow_gemini_api_key',
   TAG_PROVIDER: 'crateflow_tag_provider',
   TOKENS: 'crateflow_spotify_tokens',
   CODE_VERIFIER: 'crateflow_pkce_code_verifier',
@@ -66,6 +67,19 @@ export function getTagEnrichProvider(): TagEnrichProvider {
 
 export function setTagEnrichProvider(provider: TagEnrichProvider): void {
   localStorage.setItem(STORAGE_KEYS.TAG_PROVIDER, provider);
+}
+
+export function getGeminiApiKey(): string {
+  return localStorage.getItem(STORAGE_KEYS.GEMINI_KEY)?.trim() || '';
+}
+
+export function setGeminiApiKey(apiKey: string): void {
+  const trimmed = apiKey.trim();
+  if (trimmed) {
+    localStorage.setItem(STORAGE_KEYS.GEMINI_KEY, trimmed);
+  } else {
+    localStorage.removeItem(STORAGE_KEYS.GEMINI_KEY);
+  }
 }
 
 /**

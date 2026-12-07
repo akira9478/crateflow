@@ -13,6 +13,7 @@ import {
   Plus,
   RefreshCw,
   Settings,
+  Sparkles,
   Sun,
   Trash2,
   Upload,
@@ -24,6 +25,7 @@ import { FilterMixTab } from './components/FilterMixTab';
 import { ImportPlaylistModal } from './components/ImportPlaylistModal';
 import { KaraokeLyricsBar } from './components/KaraokeLyricsBar';
 import { QueuePlayerPanel } from './components/QueuePlayerPanel';
+import { SmartRecommendTab } from './components/SmartRecommendTab';
 import { SpotifySettingsModal } from './components/SpotifySettingsModal';
 import {
   deleteSavedView,
@@ -98,7 +100,7 @@ export default function App() {
   });
 
   // Workspace Navigation & Filter State
-  const [activeTab, setActiveTab] = useState<'filter' | 'charts'>('filter');
+  const [activeTab, setActiveTab] = useState<'filter' | 'charts' | 'recommend'>('filter');
   const [rules, setRules] = useState<FilterRules>(() => createDefaultFilterRules([]));
   const [categoryThreshold, setCategoryThreshold] = useState<number>(() => {
     const saved = Number(localStorage.getItem('crateflow_cat_threshold'));
@@ -453,7 +455,7 @@ export default function App() {
   );
 
   const handleAddToQueue = useCallback(
-    (trackIds: string[], replace = false) => {
+    (trackIds: string[], replace = false, autoPlay = false) => {
       if (trackIds.length === 0) return;
       updateQueueState((prev) => {
         if (replace || prev.trackIds.length === 0) {
@@ -461,10 +463,35 @@ export default function App() {
         }
         return { ...prev, trackIds: [...prev.trackIds, ...trackIds] };
       });
-      showToast(`已加入 ${trackIds.length} 首曲目至播放佇列`, 'success');
+      if (autoPlay && player.mode !== 'embed') {
+        const uris = buildUpcomingUris(trackIds, 0, trackMap);
+        if (uris.length > 0) {
+          player.playUris(uris).catch(() => {});
+        }
+      }
+      showToast(
+        autoPlay
+          ? `已切換佇列並開始連播 ${trackIds.length} 首曲目`
+          : `已加入 ${trackIds.length} 首曲目至播放佇列`,
+        'success'
+      );
     },
-    [updateQueueState, showToast]
+    [updateQueueState, showToast, player, buildUpcomingUris, trackMap]
   );
+
+  const handleRegisterDiscoveredTracks = useCallback(async (newTracks: TrackMaster[]) => {
+    if (newTracks.length === 0) return;
+    await upsertTracks(newTracks);
+    setTracks((prev) => {
+      const map = new Map(prev.map((t) => [t.id, t]));
+      for (const item of newTracks) {
+        if (!map.has(item.id)) {
+          map.set(item.id, item);
+        }
+      }
+      return Array.from(map.values());
+    });
+  }, []);
 
   const handleJumpToQueueIndex = useCallback(
     (index: number) => {
@@ -932,6 +959,18 @@ export default function App() {
               >
                 個人排行榜
               </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab('recommend')}
+                className={`py-4 border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer inline-flex items-center gap-1.5 ${
+                  activeTab === 'recommend'
+                    ? 'border-emerald-600 dark:border-emerald-500 text-slate-900 dark:text-white'
+                    : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                }`}
+              >
+                <Sparkles className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                智慧推薦
+              </button>
             </nav>
           </div>
 
@@ -1126,6 +1165,18 @@ export default function App() {
               <BarChart3 className="w-3.5 h-3.5" />
               個人排行榜
             </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('recommend')}
+              className={`flex-1 py-1.5 text-xs font-medium rounded-md inline-flex items-center justify-center gap-1.5 cursor-pointer ${
+                activeTab === 'recommend'
+                  ? 'bg-white dark:bg-[#1A2029] text-slate-900 dark:text-slate-100'
+                  : 'text-slate-500 dark:text-slate-400'
+              }`}
+            >
+              <Sparkles className="w-3.5 h-3.5" />
+              智慧推薦
+            </button>
           </div>
 
           {/* Pinned Source Pool Multi-Select Bar */}
@@ -1221,7 +1272,7 @@ export default function App() {
               }}
               onEditTrack={setEditingTrack}
             />
-          ) : (
+          ) : activeTab === 'charts' ? (
             <ChartsInsightsTab
               poolEntries={filterResult.poolEntries}
               isAuthenticated={isAuthenticated}
@@ -1231,6 +1282,17 @@ export default function App() {
               onOpenSpotifySettings={() => setSettingsOpen(true)}
               onPlayNow={triggerPlayTrack}
               onAddToQueue={handleAddToQueue}
+            />
+          ) : (
+            <SmartRecommendTab
+              poolEntries={filterResult.poolEntries}
+              trackMap={trackMap}
+              activeTrack={activeTrack}
+              isAuthenticated={isAuthenticated}
+              onPlayNow={triggerPlayTrack}
+              onAddToQueue={handleAddToQueue}
+              onExportToSpotify={handleOpenExportSpotifyPlaylist}
+              onRegisterDiscoveredTracks={handleRegisterDiscoveredTracks}
             />
           )}
         </div>

@@ -1,0 +1,911 @@
+import { useMemo, useState } from 'react';
+import {
+  ChevronDown,
+  ChevronUp,
+  Compass,
+  ExternalLink,
+  KeyRound,
+  ListMusic,
+  ListPlus,
+  Loader2,
+  Play,
+  Sparkles,
+  Wand2,
+} from 'lucide-react';
+import {
+  discoverNewTracksWithAI,
+  generateLibraryPlaylistWithAI,
+} from '../services/geminiApi';
+import { searchSpotifyTrack } from '../services/spotifyApi';
+import { getGeminiApiKey, setGeminiApiKey } from '../services/spotifyAuth';
+import {
+  CULTURE_CATEGORIES,
+  MOOD_CATEGORIES,
+  type CultureCategory,
+  type MoodCategory,
+  type TrackMaster,
+} from '../types/music';
+import type { PoolTrackEntry } from '../utils/filterEngine';
+import { TrackCover } from './TrackCover';
+
+interface SmartRecommendTabProps {
+  poolEntries: PoolTrackEntry[];
+  trackMap: Map<string, TrackMaster>;
+  activeTrack: TrackMaster | null;
+  isAuthenticated: boolean;
+  onPlayNow: (trackId: string) => void;
+  onAddToQueue: (trackIds: string[], replace?: boolean, autoPlay?: boolean) => void;
+  onExportToSpotify: (trackIds: string[], label: string) => void;
+  onRegisterDiscoveredTracks: (tracks: TrackMaster[]) => Promise<void>;
+}
+
+interface LocalMixCard {
+  id: string;
+  title: string;
+  subtitle: string;
+  tracks: TrackMaster[];
+}
+
+interface ResolvedAiTrack {
+  key: string;
+  track: TrackMaster | null;
+  name: string;
+  artist: string;
+  reason: string;
+}
+
+const PROMPT_SUGGESTIONS = [
+  '下雨天晚上開車聽的微憂鬱歌曲，節奏不要太快，順暢編排',
+  '從中速暖身一路爬升到高燃衝刺的漸進式運動歌單',
+  '適合深夜專注工作與閱讀、不干擾思緒的舒服歌單',
+  '依據我勾選的本地標籤，推薦同氛圍但帶點新鮮感的組合',
+];
+
+function getTrackTagList(t: TrackMaster): string[] {
+  const set = new Set<string>();
+  for (const g of t.rawGenres || []) {
+    const clean = g.trim().toLowerCase();
+    if (clean) set.add(clean);
+  }
+  for (const ct of t.customTags || []) {
+    const clean = ct.trim();
+    if (clean) set.add(`#${clean}`);
+  }
+  return Array.from(set);
+}
+
+export function SmartRecommendTab({
+  poolEntries,
+  trackMap,
+  activeTrack,
+  isAuthenticated,
+  onPlayNow,
+  onAddToQueue,
+  onExportToSpotify,
+  onRegisterDiscoveredTracks,
+}: SmartRecommendTabProps) {
+  const [section, setSection] = useState<'local' | 'ai'>('local');
+
+  // AI Configuration & Input State
+  const [geminiKey, setGeminiKey] = useState(() => getGeminiApiKey());
+  const [showKeyBox, setShowKeyBox] = useState(() => !getGeminiApiKey());
+  const [aiMode, setAiMode] = useState<'library' | 'discover'>('library');
+  const [prompt, setPrompt] = useState('');
+  const [targetCount, setTargetCount] = useState<number>(15);
+  const [selectedCultures, setSelectedCultures] = useState<CultureCategory[]>([]);
+  const [selectedMoods, setSelectedMoods] = useState<MoodCategory[]>([]);
+  const [selectedTags, setSelectedTags] = useState<string[]>([]);
+  const [showAllLocalTags, setShowAllLocalTags] = useState(false);
+
+  // AI Output State
+  const [aiLoading, setAiLoading] = useState(false);
+  const [aiStatusText, setAiStatusText] = useState('');
+  const [aiError, setAiError] = useState<string | null>(null);
+  const [aiResult, setAiResult] = useState<{
+    mode: 'library' | 'discover';
+    playlistName: string;
+    summary: string;
+    items: ResolvedAiTrack[];
+  } | null>(null);
+
+  const poolTracks = useMemo(() => poolEntries.map((e) => e.track), [poolEntries]);
+
+  // Available local tags from current source pool for user to pick as AI anchors
+  const availableLocalTags = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const t of poolTracks) {
+      for (const tag of getTrackTagList(t)) {
+        counts.set(tag, (counts.get(tag) ?? 0) + 1);
+      }
+    }
+    return Array.from(counts.entries())
+      .map(([tag, count]) => ({ tag, count }))
+      .sort((a, b) => b.count - a.count || a.tag.localeCompare(b.tag));
+  }, [poolTracks]);
+
+  const availableCultures = useMemo(() => {
+    const counts = new Map<CultureCategory, number>();
+    for (const t of poolTracks) {
+      counts.set(t.normalizedCulture, (counts.get(t.normalizedCulture) ?? 0) + 1);
+    }
+    return CULTURE_CATEGORIES.filter((c) => (counts.get(c) ?? 0) > 0).map((c) => ({
+      value: c,
+      count: counts.get(c) ?? 0,
+    }));
+  }, [poolTracks]);
+
+  const availableMoods = useMemo(() => {
+    const counts = new Map<MoodCategory, number>();
+    for (const t of poolTracks) {
+      counts.set(t.moodCategory, (counts.get(t.moodCategory) ?? 0) + 1);
+    }
+    return MOOD_CATEGORIES.filter((m) => (counts.get(m) ?? 0) > 0).map((m) => ({
+      value: m,
+      count: counts.get(m) ?? 0,
+    }));
+  }, [poolTracks]);
+
+  // --- Local Algorithmic Mixes (Zero API Key Needed) ---
+  const localMixes = useMemo<LocalMixCard[]>(() => {
+    const mixes: LocalMixCard[] = [];
+
+    // 1. Similar-vibe radio based on currently active track
+    if (activeTrack) {
+      const seedTags = new Set(getTrackTagList(activeTrack));
+      const similar = poolTracks
+        .filter((t) => t.id !== activeTrack.id)
+        .map((t) => {
+          let score = 0;
+          if (t.normalizedCulture === activeTrack.normalizedCulture) score += 2.2;
+          if (t.moodCategory === activeTrack.moodCategory) score += 2.0;
+          if (t.audio && activeTrack.audio) {
+            const bpmDiff = Math.abs(t.audio.tempo - activeTrack.audio.tempo);
+            const energyDiff = Math.abs(t.audio.energy - activeTrack.audio.energy);
+            const valenceDiff = Math.abs(t.audio.valence - activeTrack.audio.valence);
+            score += Math.max(0, 2.5 - bpmDiff / 16);
+            score += Math.max(0, 2.5 - energyDiff * 5);
+            score += Math.max(0, 1.5 - valenceDiff * 3);
+          }
+          for (const tag of getTrackTagList(t)) {
+            if (seedTags.has(tag)) score += 1.6;
+          }
+          return { track: t, score };
+        })
+        .sort((a, b) => b.score - a.score)
+        .slice(0, 16)
+        .map((x) => x.track);
+
+      if (similar.length > 0) {
+        mixes.push({
+          id: 'local_similar_active',
+          title: `相似延伸：${activeTrack.name}`,
+          subtitle: `依據目前播放曲目的 BPM、能量與共同標籤自動配對最順耳的接歌清單`,
+          tracks: similar,
+        });
+      }
+    }
+
+    // 2. Progressive Workout Ramp (Warmup -> Sprint sorted by BPM)
+    const workoutRamp = poolTracks
+      .filter((t) => t.audio && t.audio.energy >= 0.55 && t.audio.tempo >= 95)
+      .sort((a, b) => (a.audio?.tempo ?? 0) - (b.audio?.tempo ?? 0))
+      .slice(0, 18);
+    if (workoutRamp.length > 0) {
+      mixes.push({
+        id: 'local_workout_ramp',
+        title: '漸進加速運動組（暖身 → 高燃）',
+        subtitle: '挑選高能量曲目並依 BPM 由低至高漸進排序，適合跑步與訓練暖身銜接衝刺',
+        tracks: workoutRamp,
+      });
+    }
+
+    // 3. Midnight Chill / Low-Energy
+    const midnightChill = poolTracks
+      .filter(
+        (t) =>
+          t.moodCategory === '深夜 / 舒緩' ||
+          (t.audio && (t.audio.energy < 0.48 || t.audio.acousticness > 0.55))
+      )
+      .sort((a, b) => (a.audio?.energy ?? 0.5) - (b.audio?.energy ?? 0.5))
+      .slice(0, 18);
+    if (midnightChill.length > 0) {
+      mixes.push({
+        id: 'local_midnight_chill',
+        title: '深夜舒緩低能量組',
+        subtitle: '過濾出柔和木吉他、低能量與深夜氛圍曲目，適合睡前、雨天或放空',
+        tracks: midnightChill,
+      });
+    }
+
+    // 4. Hidden Gems Discovery (Lower popularity tracks)
+    const hiddenGems = [...poolTracks]
+      .sort((a, b) => a.popularity - b.popularity)
+      .slice(0, 18);
+    if (hiddenGems.length > 0) {
+      mixes.push({
+        id: 'local_hidden_gems',
+        title: '冷門遺珠挖寶組',
+        subtitle: '從目前來源池挑出熱門度最低、最容易被演算法忽略的個人私藏寶藏',
+        tracks: hiddenGems,
+      });
+    }
+
+    // 5. Deep Focus / Groove Fallback
+    const grooveTracks = poolTracks
+      .filter((t) => t.audio && t.audio.danceability >= 0.62)
+      .sort((a, b) => (b.audio?.danceability ?? 0) - (a.audio?.danceability ?? 0))
+      .slice(0, 18);
+    if (grooveTracks.length > 0) {
+      mixes.push({
+        id: 'local_groove_drive',
+        title: '高律動兜風組',
+        subtitle: '精選高 Danceability 律動感曲目，適合通勤、開車與提神連播',
+        tracks: grooveTracks,
+      });
+    }
+
+    return mixes;
+  }, [poolTracks, activeTrack]);
+
+  const toggleCulture = (c: CultureCategory) => {
+    setSelectedCultures((prev) =>
+      prev.includes(c) ? prev.filter((x) => x !== c) : [...prev, c]
+    );
+  };
+
+  const toggleMood = (m: MoodCategory) => {
+    setSelectedMoods((prev) =>
+      prev.includes(m) ? prev.filter((x) => x !== m) : [...prev, m]
+    );
+  };
+
+  const toggleTag = (tag: string) => {
+    setSelectedTags((prev) =>
+      prev.includes(tag) ? prev.filter((x) => x !== tag) : [...prev, tag]
+    );
+  };
+
+  const handleSaveGeminiKey = () => {
+    setGeminiApiKey(geminiKey);
+    if (geminiKey.trim()) {
+      setShowKeyBox(false);
+    }
+  };
+
+  const handleRunAiRecommend = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const key = geminiKey.trim();
+    if (!key) {
+      setShowKeyBox(true);
+      setAiError('請先填入免費的 Gemini API Key 才能使用 AI 組合推薦');
+      return;
+    }
+    setGeminiApiKey(key);
+    setAiError(null);
+    setAiLoading(true);
+
+    try {
+      if (aiMode === 'library') {
+        setAiStatusText('AI 正在分析你的曲庫與指定標籤...');
+        const res = await generateLibraryPlaylistWithAI({
+          apiKey: key,
+          prompt,
+          selectedCultures,
+          selectedMoods,
+          selectedTags,
+          candidateTracks: poolTracks,
+          count: targetCount,
+        });
+
+        const items: ResolvedAiTrack[] = res.picks
+          .map((p) => {
+            const t = trackMap.get(p.id) ?? null;
+            if (!t) return null;
+            return {
+              key: t.id,
+              track: t,
+              name: t.name,
+              artist: t.artists.join(', '),
+              reason: p.reason,
+            };
+          })
+          .filter((x): x is ResolvedAiTrack => Boolean(x));
+
+        setAiResult({
+          mode: 'library',
+          playlistName: res.playlistName,
+          summary: res.summary,
+          items,
+        });
+      } else {
+        setAiStatusText('AI 正在依據你的本地標籤探索新歌...');
+        const res = await discoverNewTracksWithAI({
+          apiKey: key,
+          prompt,
+          selectedCultures,
+          selectedMoods,
+          selectedTags,
+          existingTracks: poolTracks,
+          count: targetCount,
+        });
+
+        const resolvedItems: ResolvedAiTrack[] = [];
+        const newlyFoundTracks: TrackMaster[] = [];
+
+        if (isAuthenticated) {
+          setAiStatusText(`正在透過 Spotify 搜尋配對 ${res.picks.length} 首推薦新歌...`);
+          for (let i = 0; i < res.picks.length; i++) {
+            const p = res.picks[i];
+            const found = await searchSpotifyTrack(p.name, p.artist, trackMap);
+            if (found) {
+              newlyFoundTracks.push(found);
+            }
+            resolvedItems.push({
+              key: found?.id || `ai-${i}-${p.name}`,
+              track: found,
+              name: found?.name || p.name,
+              artist: found?.artists.join(', ') || p.artist,
+              reason: p.reason,
+            });
+          }
+          if (newlyFoundTracks.length > 0) {
+            await onRegisterDiscoveredTracks(newlyFoundTracks);
+          }
+        } else {
+          res.picks.forEach((p, i) => {
+            resolvedItems.push({
+              key: `ai-${i}-${p.name}`,
+              track: null,
+              name: p.name,
+              artist: p.artist,
+              reason: p.reason,
+            });
+          });
+        }
+
+        setAiResult({
+          mode: 'discover',
+          playlistName: res.playlistName,
+          summary: res.summary,
+          items: resolvedItems,
+        });
+      }
+    } catch (err) {
+      setAiError(err instanceof Error ? err.message : 'AI 推薦發生錯誤');
+    } finally {
+      setAiLoading(false);
+      setAiStatusText('');
+    }
+  };
+
+  const aiPlayableIds = useMemo(
+    () =>
+      (aiResult?.items || [])
+        .map((i) => i.track?.id)
+        .filter((id): id is string => Boolean(id)),
+    [aiResult]
+  );
+
+  return (
+    <div className="space-y-5">
+      {/* Sub-view Segmented Control */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="inline-flex items-center p-1 rounded-lg bg-slate-200/70 dark:bg-[#13171D] border border-slate-200 dark:border-slate-800">
+          <button
+            type="button"
+            onClick={() => setSection('local')}
+            className={`px-3 py-1.5 text-xs font-medium rounded-md inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              section === 'local'
+                ? 'bg-white dark:bg-[#1A2029] text-slate-900 dark:text-slate-100 shadow-xs'
+                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+            }`}
+          >
+            <Compass className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+            本地組合
+          </button>
+          <button
+            type="button"
+            onClick={() => setSection('ai')}
+            className={`px-3 py-1.5 text-xs font-medium rounded-md inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              section === 'ai'
+                ? 'bg-white dark:bg-[#1A2029] text-slate-900 dark:text-slate-100 shadow-xs'
+                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+            }`}
+          >
+            <Sparkles className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+            AI 組合
+          </button>
+        </div>
+
+        <span className="text-xs text-slate-500 dark:text-slate-400 font-mono-nums">
+          候選曲庫：{poolTracks.length.toLocaleString()} 首
+        </span>
+      </div>
+
+      {section === 'local' ? (
+        /* ==================== LOCAL MIXES ==================== */
+        localMixes.length === 0 ? (
+          <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#13171D] p-10 text-center text-xs text-slate-500">
+            目前來源池沒有曲目，請先同步或勾選至少一個來源清單。
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
+            {localMixes.map((mix) => {
+              const ids = mix.tracks.map((t) => t.id);
+              const withBpm = mix.tracks.filter((t) => t.audio?.tempo);
+              const avgBpm =
+                withBpm.length > 0
+                  ? Math.round(
+                      withBpm.reduce((sum, t) => sum + (t.audio?.tempo ?? 0), 0) / withBpm.length
+                    )
+                  : null;
+
+              return (
+                <div
+                  key={mix.id}
+                  className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#13171D] p-4 flex flex-col justify-between gap-3.5"
+                >
+                  <div className="space-y-3">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
+                          {mix.title}
+                        </h3>
+                        <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 leading-relaxed">
+                          {mix.subtitle}
+                        </p>
+                      </div>
+                      <span className="text-[11px] font-mono-nums text-slate-500 dark:text-slate-400 whitespace-nowrap shrink-0">
+                        {mix.tracks.length} 首{avgBpm ? ` · ~${avgBpm} BPM` : ''}
+                      </span>
+                    </div>
+
+                    {/* Preview top 4 tracks */}
+                    <div className="divide-y divide-slate-100 dark:divide-slate-800/70 rounded-md border border-slate-100 dark:border-slate-800/80 bg-[#F6F7F9]/60 dark:bg-[#0B0E11]/60 px-2.5">
+                      {mix.tracks.slice(0, 4).map((t) => (
+                        <div key={t.id} className="flex items-center gap-2.5 py-2">
+                          <TrackCover
+                            src={t.cover}
+                            title={t.name}
+                            culture={t.normalizedCulture}
+                            size="sm"
+                          />
+                          <div className="min-w-0 flex-1">
+                            <p className="text-xs font-medium text-slate-800 dark:text-slate-100 truncate">
+                              {t.name}
+                            </p>
+                            <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                              {t.artists.join(', ')}
+                              {t.audio ? ` · ${Math.round(t.audio.tempo)} BPM` : ''}
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => onPlayNow(t.id)}
+                            aria-label={`播放 ${t.name}`}
+                            className="p-1 text-slate-400 hover:text-emerald-600 dark:hover:text-emerald-400 cursor-pointer"
+                          >
+                            <Play className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Card Actions */}
+                  <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => onExportToSpotify(ids, mix.title)}
+                      className="h-8 px-2.5 inline-flex items-center gap-1 text-xs font-medium rounded-md border border-emerald-600/50 text-emerald-700 dark:text-emerald-400 hover:bg-emerald-500/10 whitespace-nowrap cursor-pointer"
+                    >
+                      <ListMusic className="w-3.5 h-3.5" />
+                      存成歌單
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onAddToQueue(ids, false)}
+                      className="h-8 px-2.5 inline-flex items-center gap-1 text-xs font-medium rounded-md border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:border-emerald-500 whitespace-nowrap cursor-pointer"
+                    >
+                      <ListPlus className="w-3.5 h-3.5" />
+                      加入佇列
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onAddToQueue(ids, true, true)}
+                      className="h-8 px-3 inline-flex items-center gap-1 text-xs font-medium rounded-md bg-emerald-700 dark:bg-emerald-600 text-white hover:bg-emerald-600 whitespace-nowrap cursor-pointer"
+                    >
+                      <Play className="w-3.5 h-3.5 fill-current" />
+                      立即連播
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )
+      ) : (
+        /* ==================== AI CURATION ==================== */
+        <div className="space-y-4">
+          {/* Collapsible Gemini API Key Bar (stored locally in browser localStorage only) */}
+          <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#13171D] overflow-hidden text-xs">
+            <button
+              type="button"
+              onClick={() => setShowKeyBox((v) => !v)}
+              className="w-full px-4 py-2.5 flex items-center justify-between gap-2 text-left cursor-pointer hover:bg-slate-50 dark:hover:bg-[#1A2029]"
+            >
+              <span className="inline-flex items-center gap-1.5 font-medium text-slate-700 dark:text-slate-200">
+                <KeyRound className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                {geminiKey.trim()
+                  ? 'Gemini API Key 已儲存於本機瀏覽器（點擊修改）'
+                  : '設定免費 Gemini API Key 以啟用 AI 組合推薦'}
+              </span>
+              {showKeyBox ? (
+                <ChevronUp className="w-3.5 h-3.5 text-slate-400" />
+              ) : (
+                <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
+              )}
+            </button>
+
+            {showKeyBox && (
+              <div className="px-4 pb-3.5 pt-2 border-t border-slate-200/80 dark:border-slate-800/80 space-y-2 bg-[#F6F7F9]/60 dark:bg-[#0B0E11]/60">
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    type="password"
+                    value={geminiKey}
+                    onChange={(e) => setGeminiKey(e.target.value)}
+                    placeholder="貼上你的 Gemini API Key（AIza...）"
+                    className="flex-1 min-w-[200px] h-8 px-2.5 font-mono-nums text-xs rounded-md border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#13171D] text-slate-900 dark:text-slate-100 focus:outline-none focus:border-emerald-500"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleSaveGeminiKey}
+                    className="h-8 px-3 rounded-md bg-emerald-700 dark:bg-emerald-600 text-white font-medium hover:bg-emerald-600 cursor-pointer"
+                  >
+                    儲存 Key
+                  </button>
+                  <a
+                    href="https://aistudio.google.com/apikey"
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-400 hover:underline whitespace-nowrap"
+                  >
+                    免費取得 Gemini Key
+                    <ExternalLink className="w-3 h-3" />
+                  </a>
+                </div>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  金鑰只會保存在你自己的瀏覽器 localStorage，請求直接送往 Google Gemini 官方 API，不經過任何第三方伺服器。
+                </p>
+              </div>
+            )}
+          </div>
+
+          {/* AI Prompt + Local Tag Picker Form */}
+          <form
+            onSubmit={handleRunAiRecommend}
+            className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#13171D] p-4 space-y-4 text-xs"
+          >
+            {/* Mode Switcher: From My Library vs Discover New Tracks */}
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="inline-flex items-center gap-1 p-0.5 rounded-md bg-[#F6F7F9] dark:bg-[#0B0E11] border border-slate-200 dark:border-slate-800">
+                <button
+                  type="button"
+                  onClick={() => setAiMode('library')}
+                  className={`px-3 py-1.5 rounded font-medium transition-colors cursor-pointer ${
+                    aiMode === 'library'
+                      ? 'bg-emerald-700 dark:bg-emerald-600 text-white'
+                      : 'text-slate-600 dark:text-slate-300'
+                  }`}
+                >
+                  從我的曲庫組歌單
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAiMode('discover')}
+                  className={`px-3 py-1.5 rounded font-medium transition-colors cursor-pointer ${
+                    aiMode === 'discover'
+                      ? 'bg-emerald-700 dark:bg-emerald-600 text-white'
+                      : 'text-slate-600 dark:text-slate-300'
+                  }`}
+                >
+                  探索曲庫外新歌
+                </button>
+              </div>
+
+              <label className="inline-flex items-center gap-1.5 text-slate-600 dark:text-slate-300">
+                <span>推薦首數</span>
+                <select
+                  value={targetCount}
+                  onChange={(e) => setTargetCount(Number(e.target.value))}
+                  className="h-7 px-2 rounded border border-slate-200 dark:border-slate-800 bg-[#F6F7F9] dark:bg-[#0B0E11] font-mono-nums"
+                >
+                  <option value={10}>10 首</option>
+                  <option value={15}>15 首</option>
+                  <option value={20}>20 首</option>
+                </select>
+              </label>
+            </div>
+
+            {/* Step 1: Pick Local Tags to Combine */}
+            <div className="space-y-3 pt-2 border-t border-slate-200/80 dark:border-slate-800/80">
+              <div className="flex items-center justify-between">
+                <span className="font-medium text-slate-700 dark:text-slate-200">
+                  1. 選擇想搭配的本地標籤（可多選或不選）
+                </span>
+                {(selectedCultures.length > 0 ||
+                  selectedMoods.length > 0 ||
+                  selectedTags.length > 0) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedCultures([]);
+                      setSelectedMoods([]);
+                      setSelectedTags([]);
+                    }}
+                    className="text-[11px] text-slate-500 hover:text-emerald-600 dark:hover:text-emerald-400 cursor-pointer"
+                  >
+                    清除已選標籤
+                  </button>
+                )}
+              </div>
+
+              {/* Culture & Mood chips */}
+              <div className="flex flex-wrap gap-1.5">
+                {availableCultures.map((item) => {
+                  const active = selectedCultures.includes(item.value);
+                  return (
+                    <button
+                      key={`c-${item.value}`}
+                      type="button"
+                      onClick={() => toggleCulture(item.value)}
+                      className={`px-2.5 py-1 rounded-md border font-medium transition-colors cursor-pointer ${
+                        active
+                          ? 'bg-emerald-700 dark:bg-emerald-600 text-white border-emerald-700 dark:border-emerald-600'
+                          : 'bg-[#F6F7F9] dark:bg-[#0B0E11] text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-800 hover:border-emerald-500/70'
+                      }`}
+                    >
+                      {item.value}{' '}
+                      <span className="font-mono-nums opacity-70">({item.count})</span>
+                    </button>
+                  );
+                })}
+                {availableMoods.map((item) => {
+                  const active = selectedMoods.includes(item.value);
+                  return (
+                    <button
+                      key={`m-${item.value}`}
+                      type="button"
+                      onClick={() => toggleMood(item.value)}
+                      className={`px-2.5 py-1 rounded-md border font-medium transition-colors cursor-pointer ${
+                        active
+                          ? 'bg-emerald-700 dark:bg-emerald-600 text-white border-emerald-700 dark:border-emerald-600'
+                          : 'bg-[#F6F7F9] dark:bg-[#0B0E11] text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-800 hover:border-emerald-500/70'
+                      }`}
+                    >
+                      {item.value}{' '}
+                      <span className="font-mono-nums opacity-70">({item.count})</span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Genre / MusicBrainz / Custom Tag chips */}
+              {availableLocalTags.length > 0 && (
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
+                    <span>曲風與自訂標籤（Spotify · MusicBrainz · #自訂）</span>
+                    {availableLocalTags.length > 14 && (
+                      <button
+                        type="button"
+                        onClick={() => setShowAllLocalTags((v) => !v)}
+                        className="hover:text-emerald-600 dark:hover:text-emerald-400 cursor-pointer"
+                      >
+                        {showAllLocalTags
+                          ? '收合標籤'
+                          : `展開全部 (+${availableLocalTags.length - 14})`}
+                      </button>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap gap-1.5 max-h-36 overflow-y-auto pr-1">
+                    {(showAllLocalTags
+                      ? availableLocalTags
+                      : availableLocalTags.slice(0, 14)
+                    ).map((item) => {
+                      const active = selectedTags.includes(item.tag);
+                      return (
+                        <button
+                          key={`t-${item.tag}`}
+                          type="button"
+                          onClick={() => toggleTag(item.tag)}
+                          className={`px-2 py-0.5 rounded border text-[11px] font-medium transition-colors cursor-pointer ${
+                            active
+                              ? 'bg-emerald-700 dark:bg-emerald-600 text-white border-emerald-700 dark:border-emerald-600'
+                              : 'bg-[#F6F7F9] dark:bg-[#0B0E11] text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-800 hover:border-emerald-500/70'
+                          }`}
+                        >
+                          {item.tag} <span className="font-mono-nums opacity-70">({item.count})</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Step 2: Ask AI in Natural Language */}
+            <div className="space-y-2 pt-2 border-t border-slate-200/80 dark:border-slate-800/80">
+              <label
+                htmlFor="ai-recommend-prompt"
+                className="block font-medium text-slate-700 dark:text-slate-200"
+              >
+                2. 詢問 AI 想聽的情境、氛圍或組合條件
+              </label>
+              <textarea
+                id="ai-recommend-prompt"
+                rows={2}
+                value={prompt}
+                onChange={(e) => setPrompt(e.target.value)}
+                placeholder="例如：下雨天晚上開車聽的微憂鬱歌曲，前幾首舒緩、後面慢慢變輕快..."
+                className="w-full p-2.5 text-xs rounded-md border border-slate-200 dark:border-slate-800 bg-[#F6F7F9] dark:bg-[#0B0E11] text-slate-900 dark:text-slate-100 focus:outline-none focus:border-emerald-500 resize-none"
+              />
+              <div className="flex flex-wrap gap-1.5">
+                {PROMPT_SUGGESTIONS.map((s) => (
+                  <button
+                    key={s}
+                    type="button"
+                    onClick={() => setPrompt(s)}
+                    className="px-2 py-1 text-[11px] rounded border border-slate-200/80 dark:border-slate-800 text-slate-500 dark:text-slate-400 hover:border-emerald-500/60 hover:text-emerald-700 dark:hover:text-emerald-400 cursor-pointer"
+                  >
+                    {s}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {aiError && (
+              <div className="px-3 py-2 rounded-md bg-red-500/10 border border-red-500/30 text-red-600 dark:text-red-400">
+                {aiError}
+              </div>
+            )}
+
+            <div className="flex items-center justify-between gap-2 pt-1">
+              <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                {aiLoading
+                  ? aiStatusText
+                  : aiMode === 'discover' && !isAuthenticated
+                    ? '提示：登入 Spotify 後可自動配對 AI 推薦新歌的封面並直接播放'
+                    : 'AI 會同時參考你勾選的本地標籤與文字描述'}
+              </span>
+              <button
+                type="submit"
+                disabled={aiLoading}
+                className="h-9 px-4 inline-flex items-center gap-1.5 rounded-md bg-emerald-700 dark:bg-emerald-600 text-white font-medium hover:bg-emerald-600 cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0"
+              >
+                {aiLoading ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Wand2 className="w-3.5 h-3.5" />
+                )}
+                {aiLoading ? 'AI 策展中...' : '生成 AI 推薦'}
+              </button>
+            </div>
+          </form>
+
+          {/* AI Recommendation Results */}
+          {aiResult && (
+            <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#13171D] overflow-hidden">
+              <div className="p-4 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-start justify-between gap-3">
+                <div className="space-y-1 min-w-0 flex-1">
+                  <div className="flex items-center gap-2">
+                    <Sparkles className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                    <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                      {aiResult.playlistName}
+                    </h3>
+                    <span className="text-[11px] font-mono-nums text-slate-400">
+                      ({aiResult.items.length} 首)
+                    </span>
+                  </div>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+                    {aiResult.summary}
+                  </p>
+                </div>
+
+                {aiPlayableIds.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => onExportToSpotify(aiPlayableIds, aiResult.playlistName)}
+                      className="h-8 px-2.5 inline-flex items-center gap-1 text-xs font-medium rounded-md border border-emerald-600/50 text-emerald-700 dark:text-emerald-400 hover:bg-emerald-500/10 whitespace-nowrap cursor-pointer"
+                    >
+                      <ListMusic className="w-3.5 h-3.5" />
+                      存成歌單
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onAddToQueue(aiPlayableIds, false)}
+                      className="h-8 px-2.5 inline-flex items-center gap-1 text-xs font-medium rounded-md border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:border-emerald-500 whitespace-nowrap cursor-pointer"
+                    >
+                      <ListPlus className="w-3.5 h-3.5" />
+                      加入佇列
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onAddToQueue(aiPlayableIds, true, true)}
+                      className="h-8 px-3 inline-flex items-center gap-1 text-xs font-medium rounded-md bg-emerald-700 dark:bg-emerald-600 text-white hover:bg-emerald-600 whitespace-nowrap cursor-pointer"
+                    >
+                      <Play className="w-3.5 h-3.5 fill-current" />
+                      立即連播
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              <div className="divide-y divide-slate-100 dark:divide-slate-800/70 max-h-[480px] overflow-y-auto">
+                {aiResult.items.map((item, idx) => (
+                  <div key={item.key} className="flex items-center gap-3 px-4 py-2.5">
+                    <span className="w-5 text-xs font-mono-nums text-slate-400 text-right shrink-0">
+                      {idx + 1}
+                    </span>
+                    <TrackCover
+                      src={item.track?.cover}
+                      title={item.name}
+                      culture={item.track?.normalizedCulture ?? '未分類'}
+                      size="sm"
+                    />
+                    <div className="min-w-0 flex-1">
+                      <p className="text-xs font-medium text-slate-900 dark:text-slate-100 truncate">
+                        {item.name}{' '}
+                        <span className="font-normal text-slate-500 dark:text-slate-400">
+                          — {item.artist}
+                        </span>
+                      </p>
+                      <p className="text-[11px] text-emerald-700/90 dark:text-emerald-400/90 mt-0.5 leading-snug">
+                        {item.reason}
+                      </p>
+                    </div>
+
+                    <div className="flex items-center gap-1 shrink-0">
+                      {item.track ? (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => onPlayNow(item.track!.id)}
+                            aria-label={`播放 ${item.name}`}
+                            className="p-1.5 text-slate-400 hover:text-emerald-600 dark:hover:text-emerald-400 cursor-pointer"
+                          >
+                            <Play className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onAddToQueue([item.track!.id], false)}
+                            aria-label={`將 ${item.name} 加入佇列`}
+                            className="p-1.5 text-slate-400 hover:text-emerald-600 dark:hover:text-emerald-400 cursor-pointer"
+                          >
+                            <ListPlus className="w-3.5 h-3.5" />
+                          </button>
+                        </>
+                      ) : (
+                        <a
+                          href={`https://open.spotify.com/search/${encodeURIComponent(
+                            `${item.name} ${item.artist}`
+                          )}`}
+                          target="_blank"
+                          rel="noreferrer"
+                          title="在 Spotify 搜尋此曲"
+                          className="p-1.5 text-slate-400 hover:text-emerald-600 dark:hover:text-emerald-400"
+                        >
+                          <ExternalLink className="w-3.5 h-3.5" />
+                        </a>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
