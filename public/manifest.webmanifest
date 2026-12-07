@@ -1,0 +1,26 @@
+{
+  "name": "CrateFlow — Spotify 曲庫分析與自訂佇列播放器",
+  "short_name": "CrateFlow",
+  "description": "純前端 Local-First Spotify 動態曲庫分析、多條件交集篩選、卡拉 OK 同步歌詞與自訂佇列連播播放器。",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#0B0E11",
+  "theme_color": "#0B0E11",
+  "lang": "zh-Hant",
+  "icons": [
+    {
+      "src": "icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

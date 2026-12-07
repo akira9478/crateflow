@@ -166,7 +166,11 @@ export async function startSpotifyPkceLogin(
   setSpotifyClientId(trimmedId);
   const authUrl = await buildSpotifyAuthorizeUrl(trimmedId);
 
-  if (preferRedirect) {
+  const isStandalonePwa =
+    (window.navigator as { standalone?: boolean }).standalone === true ||
+    window.matchMedia?.('(display-mode: standalone)').matches;
+
+  if (preferRedirect || isStandalonePwa) {
     window.location.href = authUrl;
     return { mode: 'redirect' };
   }
