@@ -6,7 +6,6 @@ const MODEL_STORAGE_KEY = 'crateflow_gemini_model';
 export const DEFAULT_GEMINI_MODELS = [
   'gemini-3.5-flash-lite',
   'gemini-3.5-flash',
-  'gemini-2.5-flash-lite',
 ];
 
 export function getSelectedGeminiModel(): string {
@@ -164,12 +163,13 @@ async function callGeminiJson<T>(
   }
 
   const baseOrder = options.preferReasoningOrder
-    ? ['gemini-3.5-flash', 'gemini-3.5-flash-lite', 'gemini-2.5-flash-lite']
+    ? ['gemini-3.5-flash', 'gemini-3.5-flash-lite']
     : DEFAULT_GEMINI_MODELS;
 
+  // Respect explicit user model choice (retry same model once on 503); only fallback across models in 'auto' mode
   const modelsToTry =
     preferredModel && preferredModel !== 'auto'
-      ? [preferredModel, ...baseOrder.filter((m) => m !== preferredModel)]
+      ? [preferredModel, preferredModel]
       : baseOrder;
 
   const buildBody = (enableSearch: boolean) =>
