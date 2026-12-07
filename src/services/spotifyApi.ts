@@ -417,6 +417,99 @@ export async function importSpotifyPlaylist(
 }
 
 /**
+ * Creates a new Spotify playlist and adds track URIs in batches of 100.
+ * Uses Spotify 2026 POST /me/playlists and POST /playlists/{id}/items (with legacy fallback).
+ */
+export async function exportTracksToSpotifyPlaylist(options: {
+  name: string;
+  description?: string;
+  isPublic?: boolean;
+  trackUris: string[];
+  onProgress?: (info: { added: number; total: number }) => void;
+}): Promise<{ id: string; name: string; url: string; addedCount: number }> {
+  const uris = options.trackUris.filter((u) => u && u.startsWith('spotify:track:'));
+  if (uris.length === 0) {
+    throw new Error('沒有可匯出的 Spotify 曲目');
+  }
+
+  const payload = {
+    name: options.name.trim() || `CrateFlow 歌單 (${new Date().toISOString().slice(0, 10)})`,
+    description:
+      options.description?.trim() || '由 CrateFlow 建立，支援 Android Auto 與 Spotify App 直接連播。',
+    public: Boolean(options.isPublic),
+  };
+
+  type CreatedPlaylist = {
+    id: string;
+    name: string;
+    external_urls?: { spotify?: string };
+  };
+
+  let created: CreatedPlaylist;
+  try {
+    created = await spotifyFetch<CreatedPlaylist>('/me/playlists', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : '';
+    if (/403|forbidden|insufficient/i.test(msg)) {
+      throw new Error(
+        '缺少建立歌單權限 (403)。請先點右上角設定「登出」再重新登入一次 Spotify，以授權 playlist-modify 寫入權限。'
+      );
+    }
+    if (/404|not found/i.test(msg)) {
+      const me = await fetchCurrentUserProfile();
+      created = await spotifyFetch<CreatedPlaylist>(
+        `/users/${encodeURIComponent(me.id)}/playlists`,
+        {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        }
+      );
+    } else {
+      throw err;
+    }
+  }
+
+  let useLegacyTracksEndpoint = false;
+  let added = 0;
+
+  for (let i = 0; i < uris.length; i += 100) {
+    const batch = uris.slice(i, i + 100);
+    try {
+      const path = useLegacyTracksEndpoint
+        ? `/playlists/${created.id}/tracks`
+        : `/playlists/${created.id}/items`;
+      await spotifyFetch(path, {
+        method: 'POST',
+        body: JSON.stringify({ uris: batch }),
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
+      if (!useLegacyTracksEndpoint && /404|not found/i.test(msg)) {
+        useLegacyTracksEndpoint = true;
+        await spotifyFetch(`/playlists/${created.id}/tracks`, {
+          method: 'POST',
+          body: JSON.stringify({ uris: batch }),
+        });
+      } else {
+        throw err;
+      }
+    }
+    added += batch.length;
+    options.onProgress?.({ added, total: uris.length });
+  }
+
+  return {
+    id: created.id,
+    name: created.name || payload.name,
+    url: created.external_urls?.spotify || `https://open.spotify.com/playlist/${created.id}`,
+    addedCount: added,
+  };
+}
+
+/**
  * Fetches personal top tracks for short_term (4 weeks), medium_term (6 months), or long_term (all time).
  */
 export async function fetchUserTopTracks(

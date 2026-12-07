@@ -14,6 +14,8 @@ export const SPOTIFY_SCOPES = [
   'user-library-read',
   'playlist-read-private',
   'playlist-read-collaborative',
+  'playlist-modify-private',
+  'playlist-modify-public',
   'user-top-read',
   'streaming',
   'user-read-playback-state',

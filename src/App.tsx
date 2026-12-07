@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import { ChartsInsightsTab } from './components/ChartsInsightsTab';
 import { EditTrackModal } from './components/EditTrackModal';
+import { ExportPlaylistModal } from './components/ExportPlaylistModal';
 import { FilterMixTab } from './components/FilterMixTab';
 import { ImportPlaylistModal } from './components/ImportPlaylistModal';
 import { KaraokeLyricsBar } from './components/KaraokeLyricsBar';
@@ -136,6 +137,11 @@ export default function App() {
   // Modals & UI Feedback
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [importModalOpen, setImportModalOpen] = useState(false);
+  const [exportModalState, setExportModalState] = useState<{
+    open: boolean;
+    defaultName: string;
+    trackUris: string[];
+  }>({ open: false, defaultName: '', trackUris: [] });
   const [editingTrack, setEditingTrack] = useState<TrackMaster | null>(null);
   const [karaokeOpen, setKaraokeOpen] = useState<boolean>(() => {
     const saved = localStorage.getItem('crateflow_karaoke_open');
@@ -558,6 +564,25 @@ export default function App() {
     player.stopPlayback().catch(() => {});
     showToast('已清空播放佇列並停止播放', 'info');
   }, [updateQueueState, player, showToast]);
+
+  const handleOpenExportSpotifyPlaylist = useCallback(
+    (trackIds: string[], sourceLabel: string) => {
+      const uris = trackIds
+        .map((id) => trackMap.get(id)?.uri)
+        .filter((u): u is string => Boolean(u));
+      if (uris.length === 0) {
+        showToast('沒有可匯出的曲目', 'info');
+        return;
+      }
+      const dateStr = new Date().toISOString().slice(0, 10);
+      setExportModalState({
+        open: true,
+        defaultName: `CrateFlow - ${sourceLabel} (${dateStr})`,
+        trackUris: uris,
+      });
+    },
+    [trackMap, showToast]
+  );
 
   // --- Spotify Sync, Playlist Import & Top Tracks ---
 
@@ -1185,6 +1210,15 @@ export default function App() {
               onPlayNow={triggerPlayTrack}
               onPlayNext={handlePlayNextInsert}
               onAddToQueue={handleAddToQueue}
+              onExportToSpotify={(ids) => {
+                const labelParts = [
+                  ...rules.cultures,
+                  ...rules.moods,
+                  ...(rules.tags ?? []).slice(0, 2),
+                ];
+                const label = labelParts.length > 0 ? labelParts.slice(0, 3).join(' · ') : '篩選歌單';
+                handleOpenExportSpotifyPlaylist(ids, label);
+              }}
               onEditTrack={setEditingTrack}
             />
           ) : (
@@ -1231,6 +1265,9 @@ export default function App() {
             onRemoveAt={handleRemoveQueueItem}
             onShuffle={handleShuffleQueue}
             onClear={handleClearQueue}
+            onExportPlaylist={() =>
+              handleOpenExportSpotifyPlaylist(queue.trackIds, '自訂佇列')
+            }
           />
         </div>
       </main>
@@ -1257,6 +1294,18 @@ export default function App() {
         isAuthenticated={isAuthenticated}
         onOpenSettings={() => setSettingsOpen(true)}
         onImport={handleImportPlaylist}
+      />
+
+      <ExportPlaylistModal
+        open={exportModalState.open}
+        onClose={() => setExportModalState((prev) => ({ ...prev, open: false }))}
+        isAuthenticated={isAuthenticated}
+        onOpenSettings={() => setSettingsOpen(true)}
+        defaultName={exportModalState.defaultName}
+        trackUris={exportModalState.trackUris}
+        onExported={({ name, count }) =>
+          showToast(`已建立 Spotify 歌單「${name}」（共 ${count} 首）`, 'success')
+        }
       />
 
       <EditTrackModal

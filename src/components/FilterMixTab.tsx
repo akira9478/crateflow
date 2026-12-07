@@ -4,6 +4,7 @@ import {
   ChevronDown,
   ChevronUp,
   ListEnd,
+  ListMusic,
   ListPlus,
   Pencil,
   Play,
@@ -47,6 +48,7 @@ interface FilterMixTabProps {
   onPlayNow: (trackId: string) => void;
   onPlayNext: (trackId: string) => void;
   onAddToQueue: (trackIds: string[], replace?: boolean) => void;
+  onExportToSpotify: (trackIds: string[]) => void;
   onEditTrack: (track: TrackMaster) => void;
 }
 
@@ -72,6 +74,7 @@ export function FilterMixTab({
   onPlayNow,
   onPlayNext,
   onAddToQueue,
+  onExportToSpotify,
   onEditTrack,
 }: FilterMixTabProps) {
   const [sortBy, setSortBy] = useState<SortKey>('added_desc');
@@ -705,6 +708,17 @@ export function FilterMixTab({
             >
               <Shuffle className="w-3.5 h-3.5" />
               隨機抽 20 首
+            </button>
+
+            <button
+              type="button"
+              disabled={sortedEntries.length === 0}
+              onClick={() => onExportToSpotify(sortedEntries.map((e) => e.track.id))}
+              title="將目前篩選結果直接存成 Spotify 歌單（支援 Android Auto 直接播放）"
+              className="h-8 px-3 inline-flex items-center gap-1.5 text-xs font-medium rounded-md border border-emerald-600/50 text-emerald-700 dark:text-emerald-400 hover:bg-emerald-500/10 transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+            >
+              <ListMusic className="w-3.5 h-3.5" />
+              存成歌單
             </button>
 
             <button

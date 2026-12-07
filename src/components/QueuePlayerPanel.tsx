@@ -2,6 +2,7 @@ import { useState } from 'react';
 import {
   GripVertical,
   ListEnd,
+  ListMusic,
   Pause,
   Play,
   RefreshCw,
@@ -43,6 +44,7 @@ interface QueuePlayerPanelProps {
   onRemoveAt: (index: number) => void;
   onShuffle: () => void;
   onClear: () => void;
+  onExportPlaylist: () => void;
 }
 
 function formatMs(ms: number): string {
@@ -80,6 +82,7 @@ export function QueuePlayerPanel({
   onRemoveAt,
   onShuffle,
   onClear,
+  onExportPlaylist,
 }: QueuePlayerPanelProps) {
   const [dragIndex, setDragIndex] = useState<number | null>(null);
   const [dragOverIndex, setDragOverIndex] = useState<number | null>(null);
@@ -347,6 +350,16 @@ export function QueuePlayerPanel({
         </div>
 
         <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            disabled={queue.trackIds.length === 0}
+            onClick={onExportPlaylist}
+            title="將目前自訂佇列存成 Spotify 歌單（支援 Android Auto 直接播放）"
+            className="h-7 px-2 inline-flex items-center gap-1 text-xs font-medium rounded border border-emerald-600/50 text-emerald-700 dark:text-emerald-400 hover:bg-emerald-500/10 whitespace-nowrap cursor-pointer disabled:opacity-40"
+          >
+            <ListMusic className="w-3 h-3" />
+            存成歌單
+          </button>
           <button
             type="button"
             disabled={queue.trackIds.length < 2}
