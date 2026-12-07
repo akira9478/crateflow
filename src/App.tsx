@@ -518,6 +518,7 @@ export default function App() {
 
   const handleRemoveQueueItem = useCallback(
     (index: number) => {
+      const willBeEmpty = queueRef.current.trackIds.length <= 1;
       updateQueueState((prev) => {
         const nextIds = prev.trackIds.filter((_, i) => i !== index);
         let nextCurrent = prev.currentIndex;
@@ -530,8 +531,11 @@ export default function App() {
         }
         return { ...prev, trackIds: nextIds, currentIndex: nextCurrent };
       });
+      if (willBeEmpty) {
+        player.stopPlayback().catch(() => {});
+      }
     },
-    [updateQueueState]
+    [updateQueueState, player]
   );
 
   const handleShuffleQueue = useCallback(() => {
@@ -551,8 +555,9 @@ export default function App() {
 
   const handleClearQueue = useCallback(() => {
     updateQueueState((prev) => ({ ...prev, trackIds: [], currentIndex: 0 }));
-    showToast('已清空播放佇列', 'info');
-  }, [updateQueueState, showToast]);
+    player.stopPlayback().catch(() => {});
+    showToast('已清空播放佇列並停止播放', 'info');
+  }, [updateQueueState, player, showToast]);
 
   // --- Spotify Sync, Playlist Import & Top Tracks ---
 

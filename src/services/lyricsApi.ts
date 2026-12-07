@@ -51,15 +51,21 @@ export function parseLrc(lrc: string): LyricLine[] {
     }
 
     if (timestamps.length === 0) continue;
+    // Preserve empty timestamp lines (e.g. "[01:41.00]") as explicit instrumental break markers
     const text = raw.replace(timeTagRe, '').trim();
-    if (!text) continue;
 
     for (const timeMs of timestamps) {
       lines.push({ timeMs, text });
     }
   }
 
-  return lines.sort((a, b) => a.timeMs - b.timeMs);
+  const sorted = lines.sort((a, b) => a.timeMs - b.timeMs);
+  // Collapse consecutive empty break markers into a single break point
+  return sorted.filter((line, idx) => {
+    if (line.text !== '') return true;
+    if (idx === 0) return false;
+    return sorted[idx - 1].text !== '';
+  });
 }
 
 function cleanTrackTitle(title: string): string {

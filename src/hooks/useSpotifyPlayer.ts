@@ -426,6 +426,29 @@ export function useSpotifyPlayer({
     upcomingUris,
   ]);
 
+  const stopPlayback = useCallback(async () => {
+    setIsPlaying(false);
+    setPositionMs(0);
+    setDurationMs(0);
+    playbackAnchorRef.current = {
+      hasPlayed: false,
+      position: 0,
+      duration: 0,
+      trackId: null,
+      timestamp: 0,
+    };
+    if (!isAuthenticated || forceEmbedFallback) return;
+    try {
+      if (isUsingSdkDevice && playerRef.current) {
+        await playerRef.current.pause();
+      } else {
+        await pauseSpotifyPlayback(targetDeviceId);
+      }
+    } catch {
+      // Ignore if Spotify is already paused or no active device
+    }
+  }, [isAuthenticated, forceEmbedFallback, isUsingSdkDevice, targetDeviceId]);
+
   const seekTo = useCallback(
     async (ms: number) => {
       const clamped = Math.max(0, Math.round(ms));
@@ -479,6 +502,7 @@ export function useSpotifyPlayer({
     playUri,
     playUris,
     togglePlay,
+    stopPlayback,
     seekTo,
   };
 }
