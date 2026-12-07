@@ -203,8 +203,9 @@ async function callGeminiJson<T>(
       }
     );
 
-    // If a model rejects google_search tool with 400, immediately retry same model without search tool
-    if (res.status === 400 && options.useGoogleSearch) {
+    // If a model rejects google_search tool (400) or lacks free-tier Search Grounding quota (429),
+    // immediately retry the same model without google_search using standard text quota.
+    if ((res.status === 400 || res.status === 429) && options.useGoogleSearch) {
       res = await fetch(
         `${GEMINI_API_BASE}/${model}:generateContent?key=${encodeURIComponent(key)}`,
         {
@@ -239,15 +240,27 @@ async function callGeminiJson<T>(
     }
 
     const rawMsg: string = payload?.error?.message || `Gemini API 錯誤 (${res.status})`;
-    lastError = rawMsg;
+    lastError = `[${model}] ${rawMsg}`;
 
-    if (res.status === 503 || res.status === 429 || res.status === 404) {
-      if (i + 1 < modelsToTry.length) {
+    // Never retry the exact same model on 429 quota exceeded; only move on if there's a different fallback model
+    const nextModel = modelsToTry[i + 1];
+    if (res.status === 429) {
+      if (nextModel && nextModel !== model) {
+        await sleep(600);
+        continue;
+      }
+      throw new Error(
+        `模型「${model}」額度不足 (429)：可能是該模型不提供免費額度（如 Pro/預覽版），或已達每分鐘/每日上限，請改選 gemini-3.5-flash-lite 或切換為「自動」再試。`
+      );
+    }
+
+    if (res.status === 503 || res.status === 404) {
+      if (nextModel) {
         await sleep(1200);
         continue;
       }
     } else {
-      throw new Error(rawMsg);
+      throw new Error(lastError);
     }
   }
 
