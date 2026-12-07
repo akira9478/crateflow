@@ -25,14 +25,13 @@ if [ -f "src/main.tsx" ]; then
   echo "[OK]   src/main.tsx entry point exists."
 else
   echo "[FAIL] src/main.tsx is missing! index.html references /src/main.tsx."
-  echo "       Sync the src/ directory from AI Studio or scaffold it before running Vite."
   STATUS=2
 fi
 
 # 3. Check environment configuration (key names only, never print values)
 if [ -f ".env.local" ]; then
   echo "[OK]   .env.local exists."
-  for KEY in VITE_SPOTIFY_CLIENT_ID VITE_LASTFM_API_KEY GEMINI_API_KEY; do
+  for KEY in VITE_SPOTIFY_CLIENT_ID VITE_LASTFM_API_KEY; do
     if grep -qE "^${KEY}=.+" .env.local; then
       echo "       - $KEY: configured"
     else

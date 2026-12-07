@@ -67,7 +67,7 @@ export function setTagEnrichProvider(provider: TagEnrichProvider): void {
 }
 
 /**
- * Computes exact Redirect URI for static SPA (works on AI Studio, localhost, GitHub Pages, Vercel).
+ * Computes exact Redirect URI for static SPA (works on localhost, GitHub Pages, Vercel, Netlify).
  */
 export function getRedirectUri(): string {
   const { origin, pathname } = window.location;
