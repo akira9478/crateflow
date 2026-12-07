@@ -6,6 +6,7 @@ import {
   Heart,
   ListFilter,
   Loader2,
+  Mic2,
   Moon,
   Pause,
   Play,
@@ -20,6 +21,7 @@ import { ChartsInsightsTab } from './components/ChartsInsightsTab';
 import { EditTrackModal } from './components/EditTrackModal';
 import { FilterMixTab } from './components/FilterMixTab';
 import { ImportPlaylistModal } from './components/ImportPlaylistModal';
+import { KaraokeLyricsBar } from './components/KaraokeLyricsBar';
 import { QueuePlayerPanel } from './components/QueuePlayerPanel';
 import { SpotifySettingsModal } from './components/SpotifySettingsModal';
 import {
@@ -135,6 +137,10 @@ export default function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [importModalOpen, setImportModalOpen] = useState(false);
   const [editingTrack, setEditingTrack] = useState<TrackMaster | null>(null);
+  const [karaokeOpen, setKaraokeOpen] = useState<boolean>(() => {
+    const saved = localStorage.getItem('crateflow_karaoke_open');
+    return saved ? saved === 'true' : true;
+  });
   const [toast, setToast] = useState<ToastMessage | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -310,6 +316,7 @@ export default function App() {
   );
 
   const activeTrackId = queue.trackIds[queue.currentIndex] ?? null;
+  const activeTrack = activeTrackId ? trackMap.get(activeTrackId) ?? null : null;
 
   // Queue Persistence Helper
   const updateQueueState = useCallback(
@@ -895,8 +902,28 @@ export default function App() {
             </nav>
           </div>
 
-          {/* Zone 3: Theme Toggle + Spotify Auth Action */}
+          {/* Zone 3: Karaoke Lyrics Toggle + Theme Toggle + Spotify Auth Action */}
           <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() =>
+                setKaraokeOpen((prev) => {
+                  const next = !prev;
+                  localStorage.setItem('crateflow_karaoke_open', String(next));
+                  return next;
+                })
+              }
+              title={karaokeOpen ? '隱藏浮動卡拉 OK 歌詞' : '開啟浮動卡拉 OK 歌詞'}
+              className={`h-9 px-2.5 inline-flex items-center gap-1.5 text-xs font-medium rounded-md border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                karaokeOpen
+                  ? 'border-emerald-600/60 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400'
+                  : 'border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:border-slate-400 dark:hover:border-slate-600'
+              }`}
+            >
+              <Mic2 className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">歌詞</span>
+            </button>
+
             <button
               type="button"
               onClick={() => setIsDark((d) => !d)}
@@ -1033,7 +1060,11 @@ export default function App() {
       </div>
 
       {/* Main 2-Column Responsive Workspace */}
-      <main className="flex-1 max-w-[1440px] w-full mx-auto px-4 sm:px-6 py-5 flex flex-col lg:flex-row gap-6 items-start">
+      <main
+        className={`flex-1 max-w-[1440px] w-full mx-auto px-4 sm:px-6 py-5 flex flex-col lg:flex-row gap-6 items-start ${
+          karaokeOpen ? 'pb-32' : ''
+        }`}
+      >
         {/* Left Main Workspace */}
         <div className="flex-1 min-w-0 w-full space-y-4">
           {/* Mobile Tab Switcher */}
@@ -1229,12 +1260,29 @@ export default function App() {
         onSave={handleSaveEditedTrack}
       />
 
+      {/* Floating Bottom Karaoke Lyrics Bar */}
+      <KaraokeLyricsBar
+        open={karaokeOpen}
+        onClose={() => {
+          setKaraokeOpen(false);
+          localStorage.setItem('crateflow_karaoke_open', 'false');
+        }}
+        track={activeTrack}
+        positionMs={player.positionMs}
+        durationMs={player.durationMs}
+        isPlaying={player.isPlaying}
+        playerMode={player.mode}
+        onSeek={player.seekTo}
+      />
+
       {/* Non-intrusive Feedback Toast */}
       {toast && (
         <div
           role="status"
           aria-live="polite"
-          className={`fixed bottom-5 left-1/2 -translate-x-1/2 z-50 px-4 py-2.5 rounded-lg border text-xs font-medium shadow-lg transition-all ${
+          className={`fixed ${
+            karaokeOpen ? 'bottom-32' : 'bottom-5'
+          } left-1/2 -translate-x-1/2 z-50 px-4 py-2.5 rounded-lg border text-xs font-medium shadow-lg transition-all ${
             toast.tone === 'error'
               ? 'bg-red-950/95 text-red-100 border-red-800'
               : toast.tone === 'success'

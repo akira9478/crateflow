@@ -286,12 +286,12 @@ export function useSpotifyPlayer({
   const targetDeviceId = selectedDeviceId || sdkDeviceId;
   const isUsingSdkDevice = Boolean(!isIos && sdkReady && sdkDeviceId && targetDeviceId === sdkDeviceId);
 
-  // Smooth local progress ticker while playing
+  // Smooth 100ms local progress ticker while playing (powers silky karaoke sweep)
   useEffect(() => {
     if (!isPlaying || durationMs <= 0) return;
     const timer = window.setInterval(() => {
-      setPositionMs((prev) => Math.min(durationMs, prev + 500));
-    }, 500);
+      setPositionMs((prev) => Math.min(durationMs, prev + 100));
+    }, 100);
     return () => window.clearInterval(timer);
   }, [isPlaying, durationMs]);
 
