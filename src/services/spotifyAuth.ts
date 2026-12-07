@@ -12,6 +12,7 @@ const STORAGE_KEYS = {
 export const SPOTIFY_SCOPES = [
   'user-library-read',
   'playlist-read-private',
+  'playlist-read-collaborative',
   'user-top-read',
   'streaming',
   'user-read-playback-state',

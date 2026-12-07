@@ -754,6 +754,9 @@ export default function App() {
   };
 
   const handleRemoveSource = async (sourceId: string, name: string) => {
+    if (sourceId === 'demo_pool' || sourceId === 'demo_workout_mix') {
+      localStorage.setItem('crateflow_demo_dismissed', '1');
+    }
     await deleteSource(sourceId);
     const updatedSources = await getAllSources();
     setSources(updatedSources);
@@ -1145,17 +1148,15 @@ export default function App() {
                     </span>
                   </button>
 
-                  {src.type === 'playlist' && src.sourceId !== 'demo_workout_mix' && (
-                    <button
-                      type="button"
-                      onClick={() => handleRemoveSource(src.sourceId, src.name)}
-                      title="移除此匯入來源"
-                      aria-label={`移除 ${src.name}`}
-                      className="pr-2 pl-0.5 py-1.5 text-slate-400 hover:text-red-500 cursor-pointer"
-                    >
-                      <Trash2 className="w-3 h-3" />
-                    </button>
-                  )}
+                  <button
+                    type="button"
+                    onClick={() => handleRemoveSource(src.sourceId, src.name)}
+                    title={`移除「${src.name}」`}
+                    aria-label={`移除 ${src.name}`}
+                    className="pr-2 pl-0.5 py-1.5 text-slate-400 hover:text-red-500 cursor-pointer"
+                  >
+                    <Trash2 className="w-3 h-3" />
+                  </button>
                 </div>
               );
             })}

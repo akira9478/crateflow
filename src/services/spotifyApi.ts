@@ -261,8 +261,43 @@ export function parseSpotifyPlaylistId(input: string): string | null {
   return null;
 }
 
+export interface SpotifyPlaylistSummary {
+  id: string;
+  name: string;
+  tracksTotal: number;
+  ownerName: string;
+  isPublic: boolean | null;
+}
+
+/**
+ * Fetches the authenticated user's own & followed Spotify playlists for easy 1-click import.
+ */
+export async function fetchUserPlaylists(): Promise<SpotifyPlaylistSummary[]> {
+  const res = await spotifyFetch<{
+    items: {
+      id: string;
+      name: string;
+      public?: boolean | null;
+      owner?: { display_name?: string; id?: string };
+      tracks?: { total?: number };
+      items?: { total?: number };
+    }[];
+  }>('/me/playlists?limit=50');
+
+  return (res?.items || [])
+    .filter((p) => p && p.id)
+    .map((p) => ({
+      id: p.id,
+      name: p.name || '未命名歌單',
+      tracksTotal: p.tracks?.total ?? p.items?.total ?? 0,
+      ownerName: p.owner?.display_name || p.owner?.id || '',
+      isPublic: p.public ?? null,
+    }));
+}
+
 /**
  * Imports any public or private Spotify playlist into tracks_master & sources_index.
+ * Supports both legacy /tracks and newer /items endpoints and provides clear error guidance on 404.
  */
 export async function importSpotifyPlaylist(
   urlOrId: string,
@@ -277,9 +312,20 @@ export async function importSpotifyPlaylist(
     throw new Error('無法辨識歌單連結或 ID，請貼上完整的 Spotify 歌單 URL');
   }
 
-  const meta = await spotifyFetch<{ id: string; name: string }>(
-    `/playlists/${playlistId}?fields=id,name`
-  );
+  let meta: { id: string; name: string };
+  try {
+    meta = await spotifyFetch<{ id: string; name: string }>(
+      `/playlists/${playlistId}?fields=id,name`
+    );
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : '';
+    if (/404|not found/i.test(msg)) {
+      throw new Error(
+        'Spotify 回傳找不到此歌單 (Resource not found)。注意：Spotify 開發模式 App 無法讀取「Spotify 官方演算法/編輯歌單」（如 37i9d 開頭的精選或 Daily Mix），或未公開的他人私人歌單；請改匯入自己建立的歌單，或先在 Spotify 將曲目另存到個人歌單後再匯入。'
+      );
+    }
+    throw err;
+  }
 
   const trackIds: string[] = [];
   const seen = new Set<string>();
@@ -288,28 +334,59 @@ export async function importSpotifyPlaylist(
 
   let offset = 0;
   const limit = 100;
+  let useItemsEndpoint = false;
 
   while (true) {
-    const page = await spotifyFetch<{
-      items: { added_at?: string; track: RawSpotifyTrack | null }[];
+    type PageShape = {
+      items: {
+        added_at?: string;
+        track?: RawSpotifyTrack | null;
+        item?: RawSpotifyTrack | null;
+      }[];
       total: number;
       next: string | null;
-    }>(
-      `/playlists/${playlistId}/tracks?limit=${limit}&offset=${offset}&fields=total,next,items(added_at,track(id,uri,name,popularity,duration_ms,is_local,artists(id,name),album(name,release_date,images)))`
-    );
+    };
+
+    let page: PageShape;
+    try {
+      const path = useItemsEndpoint
+        ? `/playlists/${playlistId}/items?limit=${limit}&offset=${offset}`
+        : `/playlists/${playlistId}/tracks?limit=${limit}&offset=${offset}&fields=total,next,items(added_at,track(id,uri,name,popularity,duration_ms,is_local,artists(id,name),album(name,release_date,images)))`;
+      page = await spotifyFetch<PageShape>(path);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
+      if (!useItemsEndpoint && /404|403|not found/i.test(msg)) {
+        useItemsEndpoint = true;
+        try {
+          page = await spotifyFetch<PageShape>(
+            `/playlists/${playlistId}/items?limit=${limit}&offset=${offset}`
+          );
+        } catch (retryErr) {
+          const retryMsg = retryErr instanceof Error ? retryErr.message : '';
+          if (/404|not found/i.test(retryMsg)) {
+            throw new Error(
+              'Spotify 拒絕或找不到此歌單曲目 (Resource not found)。若是 Spotify 官方精選歌單或協作私人歌單，請先另存為個人歌單，或重新登入授權後再試。'
+            );
+          }
+          throw retryErr;
+        }
+      } else {
+        throw err;
+      }
+    }
 
     if (!page.items || page.items.length === 0) break;
 
-    for (const item of page.items) {
-      const raw = item.track;
+    for (const entry of page.items) {
+      const raw = entry.track ?? entry.item;
       if (!raw || !raw.id || raw.is_local) continue;
 
       if (!seen.has(raw.id)) {
         seen.add(raw.id);
         trackIds.push(raw.id);
       }
-      if (item.added_at) {
-        addedDates[raw.id] = item.added_at;
+      if (entry.added_at) {
+        addedDates[raw.id] = entry.added_at;
       }
       const mapped = mapRawTrackToMaster(raw, existingTrackMap.get(raw.id));
       upsertedMap.set(mapped.id, mapped);

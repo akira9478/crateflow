@@ -43,6 +43,8 @@ export function ChartsInsightsTab({
   const [apiRange, setApiRange] = useState<TopTrackRange>('short_term');
   const [apiCultureFilter, setApiCultureFilter] = useState<CultureCategory | 'ALL'>('ALL');
   const [apiMoodFilter, setApiMoodFilter] = useState<MoodCategory | 'ALL'>('ALL');
+  const [apiTagFilter, setApiTagFilter] = useState<string>('ALL');
+  const [showAllTagRanks, setShowAllTagRanks] = useState(false);
 
   // 1. Favorite Artists Ranking
   const artistRanking = useMemo(() => {
@@ -87,6 +89,33 @@ export function ChartsInsightsTab({
       .sort((a, b) => b.count - a.count);
   }, [poolEntries]);
 
+  // 2B. Genre & Tag Breakdown (Spotify + MusicBrainz + Custom Tags)
+  const tagRanking = useMemo(() => {
+    const map = new Map<string, string[]>();
+    for (const entry of poolEntries) {
+      const unique = new Set<string>();
+      for (const g of entry.track.rawGenres || []) {
+        const clean = g.trim().toLowerCase();
+        if (clean) unique.add(clean);
+      }
+      for (const ct of entry.track.customTags || []) {
+        const clean = ct.trim();
+        if (clean) unique.add(`#${clean}`);
+      }
+      for (const tag of unique) {
+        const list = map.get(tag);
+        if (list) {
+          list.push(entry.track.id);
+        } else {
+          map.set(tag, [entry.track.id]);
+        }
+      }
+    }
+    return Array.from(map.entries())
+      .map(([tag, trackIds]) => ({ tag, trackIds, count: trackIds.length }))
+      .sort((a, b) => b.count - a.count || a.tag.localeCompare(b.tag));
+  }, [poolEntries]);
+
   // 3. Cross-Playlist Overlap Champions
   const overlapChampions = useMemo(() => {
     return poolEntries
@@ -104,15 +133,43 @@ export function ChartsInsightsTab({
     return list.sort((a, b) => a.track.popularity - b.track.popularity).slice(0, 20);
   }, [poolEntries, popularityMode]);
 
-  // API Top Tracks with local culture/mood cross-filtering
+  // API Top Tracks with local culture/mood/tag cross-filtering
   const rawApiTracks = topTracksByRange[apiRange] || [];
+  const apiAvailableTags = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const t of rawApiTracks) {
+      const unique = new Set<string>();
+      for (const g of t.rawGenres || []) {
+        const clean = g.trim().toLowerCase();
+        if (clean) unique.add(clean);
+      }
+      for (const ct of t.customTags || []) {
+        const clean = ct.trim();
+        if (clean) unique.add(`#${clean}`);
+      }
+      for (const tag of unique) {
+        counts.set(tag, (counts.get(tag) ?? 0) + 1);
+      }
+    }
+    return Array.from(counts.entries())
+      .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+      .map(([tag, count]) => ({ tag, count }));
+  }, [rawApiTracks]);
+
   const filteredApiTracks = useMemo(() => {
     return rawApiTracks.filter((t) => {
       if (apiCultureFilter !== 'ALL' && t.normalizedCulture !== apiCultureFilter) return false;
       if (apiMoodFilter !== 'ALL' && t.moodCategory !== apiMoodFilter) return false;
+      if (apiTagFilter !== 'ALL') {
+        const rawMatches = (t.rawGenres || []).some(
+          (g) => g.trim().toLowerCase() === apiTagFilter
+        );
+        const customMatches = (t.customTags || []).some((ct) => `#${ct.trim()}` === apiTagFilter);
+        if (!rawMatches && !customMatches) return false;
+      }
       return true;
     });
-  }, [rawApiTracks, apiCultureFilter, apiMoodFilter]);
+  }, [rawApiTracks, apiCultureFilter, apiMoodFilter, apiTagFilter]);
 
   const queueAll = (ids: string[]) => {
     if (ids.length > 0) onAddToQueue(ids, false);
@@ -253,6 +310,85 @@ export function ChartsInsightsTab({
                 })}
               </div>
             </div>
+          </div>
+
+          {/* Row 1B: Genre & Tag Analytics (Spotify + MusicBrainz + Custom Tags) */}
+          <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#13171D] p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                  熱門曲風與標籤榜（Spotify · MusicBrainz · 自訂）
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  目前來源池共統計 {tagRanking.length} 種曲風與自訂標籤，點擊標籤可直接將該分類加入佇列
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                {tagRanking.length > 16 && (
+                  <button
+                    type="button"
+                    onClick={() => setShowAllTagRanks((v) => !v)}
+                    className="px-2.5 py-1 text-xs font-medium rounded-md border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:border-emerald-500 whitespace-nowrap cursor-pointer"
+                  >
+                    {showAllTagRanks ? '收合為前 16 名' : `展開全部 (${tagRanking.length})`}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() =>
+                    queueRandom15(
+                      Array.from(new Set(tagRanking.slice(0, 10).flatMap((t) => t.trackIds)))
+                    )
+                  }
+                  disabled={tagRanking.length === 0}
+                  className="px-2.5 py-1 text-xs font-medium rounded-md border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:border-emerald-500 inline-flex items-center gap-1 whitespace-nowrap cursor-pointer disabled:opacity-40"
+                >
+                  <Shuffle className="w-3 h-3" />
+                  前 10 標籤抽 15 首
+                </button>
+              </div>
+            </div>
+
+            {tagRanking.length === 0 ? (
+              <p className="text-xs text-slate-500 dark:text-slate-400 py-6 text-center">
+                尚未取得外部曲風標籤，請先點擊上方「背景分析」或「補跑缺標籤」透過 Spotify / MusicBrainz 補齊。
+              </p>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 max-h-80 overflow-y-auto pr-1">
+                {(showAllTagRanks ? tagRanking : tagRanking.slice(0, 16)).map((item, idx) => {
+                  const maxCount = tagRanking[0]?.count || 1;
+                  const widthPct = Math.round((item.count / maxCount) * 100);
+                  const pctOfPool = Math.round((item.count / totalPool) * 100);
+                  return (
+                    <button
+                      key={item.tag}
+                      type="button"
+                      onClick={() => queueAll(item.trackIds)}
+                      title={`點擊將「${item.tag}」全部 ${item.count} 首加入佇列`}
+                      className="text-left p-2.5 rounded-md border border-slate-200/80 dark:border-slate-800 bg-[#F6F7F9]/70 dark:bg-[#0B0E11]/70 hover:border-emerald-500/70 transition-colors space-y-1.5 cursor-pointer"
+                    >
+                      <div className="flex items-center justify-between gap-2 text-xs">
+                        <span className="font-medium text-slate-800 dark:text-slate-100 truncate">
+                          <span className="font-mono-nums text-slate-400 mr-1.5">
+                            {idx + 1}.
+                          </span>
+                          {item.tag}
+                        </span>
+                        <span className="font-mono-nums text-[11px] text-slate-500 dark:text-slate-400 shrink-0">
+                          {item.count} ({pctOfPool}%)
+                        </span>
+                      </div>
+                      <div className="h-1.5 rounded-full bg-slate-200/80 dark:bg-slate-800 overflow-hidden">
+                        <div
+                          className="h-full rounded-full bg-emerald-600/85 dark:bg-emerald-500/85"
+                          style={{ width: `${Math.max(6, widthPct)}%` }}
+                        />
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
           </div>
 
           {/* Row 2: Favorite Artists Chart */}
@@ -592,6 +728,21 @@ export function ChartsInsightsTab({
                     </option>
                   ))}
                 </select>
+                {apiAvailableTags.length > 0 && (
+                  <select
+                    aria-label="曲風標籤過濾"
+                    value={apiTagFilter}
+                    onChange={(e) => setApiTagFilter(e.target.value)}
+                    className="h-7 px-2 text-xs rounded border border-slate-200 dark:border-slate-800 bg-[#F6F7F9] dark:bg-[#0B0E11] text-slate-800 dark:text-slate-200 max-w-[160px]"
+                  >
+                    <option value="ALL">全部曲風標籤</option>
+                    {apiAvailableTags.map((item) => (
+                      <option key={item.tag} value={item.tag}>
+                        {item.tag} ({item.count})
+                      </option>
+                    ))}
+                  </select>
+                )}
                 <span className="text-xs font-mono-nums text-slate-500 dark:text-slate-400 ml-auto">
                   顯示 {filteredApiTracks.length} / {rawApiTracks.length} 首
                 </span>

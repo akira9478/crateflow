@@ -200,7 +200,10 @@ export async function initializeLocalFirstStore(): Promise<{
   let activeQueue = await getQueue('active_queue');
   let seededDemo = false;
 
-  if (tracks.length === 0 && sources.length === 0) {
+  const demoDismissed =
+    typeof localStorage !== 'undefined' && localStorage.getItem('crateflow_demo_dismissed') === '1';
+
+  if (tracks.length === 0 && sources.length === 0 && !demoDismissed) {
     seededDemo = true;
     const now = Date.now();
     const demoTracks = (demoTracksRaw as TrackMaster[]).map((t, idx) => ({
